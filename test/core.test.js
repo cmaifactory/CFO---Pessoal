@@ -14,7 +14,7 @@ before(async () => {
   app = await startApp(fake);
   A = new Client(app.base); B = new Client(app.base);
 });
-after(() => { app.close(); fake.close(); });
+after(async () => { await app.close(); fake.close(); });
 
 test('cadastro, login, convite do casal e isolamento por household', async () => {
   let r = await A.post('/api/auth/registro', { nome: 'Gustavo', email: 'g@x.com', senha: 'curta' });
@@ -132,7 +132,20 @@ test('consultor com chave Anthropic usa o contexto real e sem inventar; falha ca
   assert.match(call.body.system, /Nunca execute|nunca execute/i);
   const r2 = await C.post('/api/consultor/financeiro', {}); // sem resposta programada -> HTTP 500 da IA
   assert.equal(r2.body.fonte, 'local'); assert.match(r2.body.texto, /IA indisponível/);
-  X.close();
+  await X.close();
+});
+
+test('importação de dívidas em lote (CSV do Serasa) ignora duplicadas e valida linhas', async () => {
+  const D = new Client(app.base);
+  await D.post('/api/auth/registro', { nome: 'D', email: 'd@x.com', senha: SENHA });
+  const linhas = [{ credor: '99PAY CashLoan', origem: 'Serasa', face: 58504.56, negociacao: 5058.93, vencimento: '2025-03-10' }, { credor: 'Loja Y', face: 300, negociacao: 90 }];
+  let r = await D.post('/api/dividas/importar', { linhas });
+  assert.deepEqual(r.body, { importadas: 2, duplicadas: 0 });
+  r = await D.post('/api/dividas/importar', { linhas });
+  assert.deepEqual(r.body, { importadas: 0, duplicadas: 2 });
+  assert.equal((await D.post('/api/dividas/importar', { linhas: [{ credor: '', face: 1 }] })).status, 400);
+  assert.equal((await D.post('/api/dividas/importar', { linhas: [] })).status, 400);
+  assert.equal((await D.get('/api/dividas')).body.length, 2);
 });
 
 test('criptografia de credenciais', () => {
@@ -154,5 +167,5 @@ test('exportação, auditoria e exclusão LGPD', async () => {
   assert.equal((await E.post('/api/conta/excluir', { confirmacao: 'EXCLUIR', senha: 'errada-errada' })).status, 403);
   assert.equal((await E.post('/api/conta/excluir', { confirmacao: 'EXCLUIR', senha: SENHA })).status, 200);
   assert.equal((await E.post('/api/auth/login', { email: 'e@x.com', senha: SENHA })).status, 401);
-  assert.equal(app.db.prepare("SELECT COUNT(*) n FROM expenses WHERE descricao LIKE 'Teste%'").get().n, 0);
+  assert.equal((await app.db.get("SELECT COUNT(*) n FROM expenses WHERE descricao LIKE 'Teste%'")).n, 0);
 });

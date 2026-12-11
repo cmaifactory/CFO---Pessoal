@@ -4,15 +4,22 @@
   "description": "CFO Pessoal: controle de entradas, saídas e contas a pagar com integração bancária via Pluggy (Meu Pluggy / Open Finance).",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node --env-file-if-exists=.env server/index.js",
     "dev": "node --watch --env-file-if-exists=.env server/index.js",
     "test": "node --test --no-warnings test/*.test.js",
     "migrate": "node scripts/migrate.js",
-    "backup": "node scripts/backup.js"
+    "db:migrate": "node scripts/db-migrate.js"
   },
   "dependencies": {
-    "express": "^5.1.0"
+    "express": "^5.1.0",
+    "pg": "^8.23.1",
+    "serverless-http": "^4.0.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3"
   }
 }

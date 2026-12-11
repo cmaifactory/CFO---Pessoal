@@ -2,9 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openDb } from '../server/db.js';
-import { loadConfig } from '../server/config.js';
-import { Syncer } from '../server/sync.js';
+import { createContext } from '../server/context.js';
 import { createApp } from '../server/app.js';
 
 // ---- Pluggy falso: valida o contrato (POST /auth -> X-API-KEY) e serve dados configuráveis ----
@@ -37,9 +35,13 @@ export function startFakePluggy() {
       if (url.pathname === '/consents') return send(200, { results: state.items[q.get('itemId')]?.consent ? [state.items[q.get('itemId')].consent] : [] });
       if (url.pathname === '/accounts') return send(200, { results: state.accounts[q.get('itemId')] || [] });
       if (url.pathname === '/transactions') {
+        if (state.delayMs) return setTimeout(() => respondTx(), state.delayMs);
+        return respondTx();
+        function respondTx() {
         const all = (state.transactions[q.get('accountId')] || []).filter((t) => (!q.get('from') || t.date.slice(0, 10) >= q.get('from')) && (!q.get('to') || t.date.slice(0, 10) <= q.get('to')));
         const size = Number(q.get('pageSize')) || 20, page = Number(q.get('page')) || 1;
         return send(200, { total: all.length, totalPages: Math.max(1, Math.ceil(all.length / size)), page, results: all.slice((page - 1) * size, page * size) });
+        }
       }
       if (url.pathname === '/bills') return send(200, { total: 1, totalPages: 1, page: 1, results: state.bills[q.get('accountId')] || [] });
       if (url.pathname === '/investments') return send(200, { results: state.investments[q.get('itemId')] || [] });
@@ -52,15 +54,12 @@ export function startFakePluggy() {
 
 export async function startApp(fake, envExtra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfo-test-'));
-  const config = loadConfig({ DATA_DIR: dir, APP_SECRET: 'x'.repeat(32), PLUGGY_BASE_URL: fake.url, ANTHROPIC_BASE_URL: fake.url, ...envExtra });
-  const db = openDb(':memory:');
-  const syncer = new Syncer({ db, config });
-  const ctx = { db, config, syncer, fetchImpl: fetch };
+  const env = { DATA_DIR: dir, APP_SECRET: 'x'.repeat(32), PLUGGY_BASE_URL: fake.url, ANTHROPIC_BASE_URL: fake.url, PGLITE_DIR: 'memory', ...envExtra };
+  const ctx = await createContext(env);
   const server = await new Promise((r) => { const s = createApp(ctx).listen(0, '127.0.0.1', () => r(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
-  return { ctx, db, base, config, close: () => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); } };
+  return { ctx, db: ctx.db, base, config: ctx.config, syncer: ctx.syncer, close: async () => { server.close(); await ctx.db.close(); fs.rmSync(dir, { recursive: true, force: true }); } };
 }
-
 export class Client {
   constructor(base) { this.base = base; this.cookie = ''; }
   async req(method, p, body, headers = {}) {

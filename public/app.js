@@ -41,6 +41,54 @@ function md(text) {
   close(); return out;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let watching = false;
+// Acompanha a sincronização em segundo plano (Netlify) até terminar e recarrega a tela.
+async function watchSync() {
+  if (watching) return; watching = true;
+  try {
+    for (let i = 0; i < 200; i++) { await sleep(3000); const b = await api('GET', '/bancos'); if (!b.sincronizando) break; }
+  } finally { watching = false; loadView(); }
+}
+async function runSync(itemId) {
+  const r = await api('POST', '/bancos/sincronizar', itemId ? { itemId } : {});
+  if (r.itens) {
+    toast(`${r.itens.reduce((s, i) => s + i.novas, 0)} nova(s) transação(ões); ${r.transferenciasInternas} transferência(s) interna(s)`);
+    r.itens.filter((i) => i.erro).forEach((i) => toast(i.erro, true)); loadView(); return;
+  }
+  if (!r.iniciada) { toast(r.motivo || 'Nada para sincronizar'); loadView(); return; }
+  toast('Sincronizando em segundo plano. Na primeira vez (histórico de meses) pode levar alguns minutos.');
+  watchSync();
+}
+
+// CSV simples (aceita ; ou , e aspas). Cabeçalhos tolerantes a acento/caixa.
+function parseCsv(text) {
+  const sep = (text.split('\n')[0].match(/;/g) || []).length >= (text.split('\n')[0].match(/,/g) || []).length ? ';' : ',';
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"' && text[i + 1] === '"') { cur += '"'; i++; } else if (c === '"') q = false; else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === sep) { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cur); cur = ''; if (row.some((x) => x.trim())) rows.push(row); row = []; }
+    else cur += c;
+  }
+  row.push(cur); if (row.some((x) => x.trim())) rows.push(row);
+  return rows;
+}
+const norm = (h) => h.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+const brNum = (v) => Number(String(v).replace(/[^\d,.-]/g, '').replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.'));
+const isoDate = (v) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec((v || '').trim()); return m ? `${m[3]}-${m[2]}-${m[1]}` : (/^\d{4}-\d{2}-\d{2}$/.test((v || '').trim()) ? v.trim() : undefined); };
+function dividasDeCsv(text) {
+  const [head, ...body] = parseCsv(text);
+  const idx = (names) => head.findIndex((h) => names.includes(norm(h)));
+  const c = { credor: idx(['credor', 'empresa', 'nome']), origem: idx(['origem', 'contrato', 'produto']), face: idx(['face', 'valor face', 'valor de face', 'valor original', 'valor']),
+    neg: idx(['negociacao', 'valor negociacao', 'valor de negociacao', 'valor para negociacao', 'valor negociado']), venc: idx(['vencimento', 'data vencimento', 'data']), nota: idx(['nota', 'observacao']) };
+  if (c.credor < 0 || c.face < 0) throw new Error('CSV precisa ao menos das colunas "credor" e "face" (valor de face).');
+  return body.map((r) => ({ credor: r[c.credor]?.trim(), origem: c.origem >= 0 ? r[c.origem]?.trim() : undefined, face: brNum(r[c.face]),
+    negociacao: c.neg >= 0 && r[c.neg]?.trim() ? brNum(r[c.neg]) : 0, vencimento: c.venc >= 0 ? isoDate(r[c.venc]) : undefined, nota: c.nota >= 0 ? r[c.nota]?.trim() : undefined }));
+}
+
 // ---------- modal / formulário ----------
 function formModal({ title, fields, values = {}, submit = 'Salvar', onSave }) {
   const dlg = $('#modal');
@@ -181,7 +229,8 @@ async function dividas(v) {
   const [list, plano] = await Promise.all([api('GET', '/dividas'), api('GET', '/dividas-plano')]);
   S._list = Object.fromEntries(list.map((d) => [d.id, d]));
   const t = plano.totais;
-  v.innerHTML = `<div class="top"><h1>Dívidas negativadas</h1><button class="btn primary" data-act="nova-div">+ Nova dívida</button></div>
+  v.innerHTML = `<div class="top"><h1>Dívidas negativadas</h1><label class="btn" style="cursor:pointer;display:inline-block">Importar CSV (Serasa)<input type="file" id="csvdiv" accept=".csv,text/csv" hidden></label><button class="btn primary" data-act="nova-div">+ Nova dívida</button></div>
+    <p class="muted small">O Serasa não oferece API pública para pessoa física. Baixe/copie seu relatório de dívidas para uma planilha com as colunas <code>credor; origem; face; negociacao; vencimento</code> e importe aqui (CSV com ; ou ,).</p>
     <div class="grid g4"><div class="card kpi"><div class="label">Valor de face</div><div class="value num">${brl(t.face)}</div></div>
       <div class="card kpi"><div class="label">Para negociação</div><div class="value num">${brl(t.negociacao)}</div></div>
       <div class="card kpi"><div class="label">Desconto</div><div class="value num ok">${brl(t.desconto)}</div></div>
@@ -192,6 +241,13 @@ async function dividas(v) {
       <td>${d.quitada ? `<span class="badge Pago">Quitada ${fdate(d.quitadaEm)}</span>` : '<span class="badge Aberto">Em aberto</span>'}</td>
       <td class="act">${d.quitada ? `<button class="btn sm" data-act="reabrir-div" data-id="${d.id}">Reabrir</button>` : `<button class="btn sm" data-act="quitar" data-id="${d.id}">Quitar</button>`}
       <button class="btn sm" data-act="edit-div" data-id="${d.id}">Editar</button> <button class="btn sm danger" data-act="del-div" data-id="${d.id}" aria-label="Excluir">✕</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nenhuma dívida cadastrada.</div>'}</div>`;
+  $('#csvdiv').onchange = guard(async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const linhas = dividasDeCsv(await f.text());
+    if (!linhas.length) throw new Error('Nenhuma linha encontrada no CSV.');
+    const r = await api('POST', '/dividas/importar', { linhas });
+    toast(`${r.importadas} dívida(s) importada(s)` + (r.duplicadas ? `, ${r.duplicadas} já existiam` : '')); loadView();
+  });
 }
 
 // ---------- Bancos (Pluggy) ----------
@@ -200,8 +256,10 @@ async function bancos(v) {
   S.cats = S.cats.length ? S.cats : await api('GET', '/categorias');
   const [b, txs, rec] = await Promise.all([api('GET', '/bancos'), api('GET', `/bancos/transacoes?${S.txFiltro === 'revisar' ? 'revisar=1' : 'limite=100'}`), api('GET', '/bancos/recorrencias')]);
   S.revisar = b.revisar;
+  if (b.sincronizando) watchSync();
   const nItens = b.conexoes.reduce((s, c) => s + c.itens.length, 0);
   v.innerHTML = `<div class="top"><h1>Bancos conectados</h1><button class="btn primary" data-act="sync" ${nItens ? '' : 'disabled'}>↻ Sincronizar agora</button></div>
+    ${b.sincronizando ? '<div class="alert" style="margin-bottom:10px">↻ Sincronização em andamento… esta tela atualiza sozinha.</div>' : ''}
     ${b.alertas.map((a) => `<div class="alert ${a.tipo === 'erro' ? 'bad' : ''}" style="margin-bottom:10px">${esc(a.mensagem)}</div>`).join('')}
     <div class="card"><h3>Como conectar (grátis, Open Finance, somente leitura)</h3>
       <ol class="small muted"><li>Cada titular cria conta em <b>meu.pluggy.ai</b> e conecta os próprios bancos (até 5), autorizando no app do banco.</li>
@@ -311,17 +369,10 @@ const A = {
     { name: 'clientSecret', label: 'Client Secret', type: 'password', required: true, autocomplete: 'off', hint: 'Fica cifrado no servidor. Nunca cole este segredo em chat ou e-mail.' }],
     onSave: async (d) => { await api('POST', '/bancos/conexoes', d); toast('Credenciais validadas e salvas'); loadView(); } }),
   'novo-item': (el) => formModal({ title: 'Adicionar banco (item da Pluggy)', fields: [{ name: 'nome', label: 'Apelido (ex.: Nubank Gustavo)' }, { name: 'itemId', label: 'ID do item (UUID)', required: true, autocomplete: 'off' }],
-    onSave: async (d) => { const r = await api('POST', `/bancos/conexoes/${el.dataset.id}/itens`, d); toast(`Banco ${r.banco || ''} adicionado. Sincronizando…`); await api('POST', '/bancos/sincronizar', { itemId: r.id }); loadView(); } }),
+    onSave: async (d) => { const r = await api('POST', `/bancos/conexoes/${el.dataset.id}/itens`, d); toast(`Banco ${r.banco || ''} adicionado. Sincronizando…`); await runSync(r.id); } }),
   'del-conn': async (el) => { if (confirm('Remover estas credenciais e todos os bancos/transações importados desta conexão? Despesas e receitas já lançadas permanecem.')) { await api('DELETE', `/bancos/conexoes/${el.dataset.id}`); loadView(); } },
   'del-item': async (el) => { if (confirm('Remover este banco e suas transações importadas?')) { await api('DELETE', `/bancos/itens/${el.dataset.id}`); loadView(); } },
-  sync: async (el) => {
-    el.disabled = true; el.textContent = 'Sincronizando…';
-    try {
-      const r = await api('POST', '/bancos/sincronizar', {});
-      const novas = r.itens.reduce((s, i) => s + i.novas, 0), erros = r.itens.filter((i) => i.erro);
-      toast(`${novas} nova(s) transação(ões); ${r.transferenciasInternas} transferência(s) interna(s)`); erros.forEach((e) => toast(e.erro, true));
-    } finally { loadView(); }
-  },
+  sync: async (el) => { el.disabled = true; try { await runSync(); } finally { el.disabled = false; } },
   txf: (el) => { S.txFiltro = el.dataset.v; loadView(); },
   'tx-ok': async (el) => { const row = el.closest('tr'); await api('PUT', `/bancos/transacoes/${el.dataset.id}`, { classe: $('[data-f=classe]', row)?.value }); loadView(); },
   analisar: async (el) => { el.disabled = true; try { const r = await api('POST', '/consultor/financeiro', { mes: $('#cmes').value, pergunta: $('#cperg').value }); $('#resultado').innerHTML = `<div class="card md" style="margin-top:14px">${md(r.texto)}</div>`; } finally { el.disabled = false; } },

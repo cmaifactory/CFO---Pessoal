@@ -1,24 +1,12 @@
-import { loadConfig } from './config.js';
-import { openDb } from './db.js';
-import { Syncer } from './sync.js';
+// Servidor local (desenvolvimento / self-host). Em produção na Netlify, veja netlify/functions/.
+import { createContext } from './context.js';
 import { createApp } from './app.js';
-import { backupDb } from './backup.js';
 
-const config = loadConfig();
-const db = openDb(config.dbFile);
-const syncer = new Syncer({ db, config });
-const ctx = { db, config, syncer, fetchImpl: fetch };
-const app = createApp(ctx);
+const ctx = await createContext();
+const server = createApp(ctx).listen(ctx.config.port, () =>
+  console.log(`CFO Pessoal em http://localhost:${ctx.config.port} (banco: ${ctx.db.kind === 'pg' ? 'PostgreSQL' : 'PGlite local em ' + (ctx.config.pgliteDir || 'memória')})`));
 
-const server = app.listen(config.port, () => console.log(`CFO Pessoal em http://localhost:${config.port}`));
+// Sincronização automática: a cada hora sincroniza o que estiver há mais de 24 h sem atualizar.
+setInterval(() => ctx.syncer.syncDue(24).catch((e) => console.error('[sync]', e.message)), 3600e3).unref();
 
-const HOUR = 3600e3;
-setInterval(async () => {
-  try { backupDb(db, config.dataDir); } catch (e) { console.error('[backup]', e.message); }
-  if (config.autoSync) {
-    try { await syncer.syncDue(24); } catch (e) { console.error('[sync]', e.message); }
-  }
-}, HOUR).unref();
-try { backupDb(db, config.dataDir); } catch (e) { console.error('[backup]', e.message); }
-
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => { db.close(); process.exit(0); }));
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(async () => { await ctx.db.close(); process.exit(0); }));

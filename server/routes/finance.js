@@ -1,7 +1,6 @@
 import { Router } from 'express';
-import { requireAuth } from './auth.js';
-import { audit } from './auth.js';
-import { bad, HttpError, str, money, date, fromCents, today, addDays, addMonths, isMonth } from '../util.js';
+import { requireAuth, audit } from './auth.js';
+import { bad, HttpError, str, money, date, fromCents, today, addDays, addMonths, isMonth, isDate } from '../util.js';
 import { planoDividas } from '../debtplan.js';
 import { importDespesas } from '../migrate.js';
 
@@ -15,25 +14,27 @@ const expOut = (e) => ({
 const incOut = (i) => ({ id: i.id, descricao: i.descricao, valor: fromCents(i.valor_cents), data: i.data, nota: i.nota, origem: i.origem, conciliada: !!i.bank_tx_id });
 const debtOut = (d) => ({ id: d.id, credor: d.credor, origem: d.origem, face: fromCents(d.face_cents), negociacao: fromCents(d.negociacao_cents), vencimento: d.vencimento, nota: d.nota, quitada: !!d.quitada, quitadaEm: d.quitada_em });
 
-export function resumoMes(db, hid, mes) {
+export async function resumoMes(db, hid, mes) {
   const t = today();
-  const sum = (sql, ...a) => db.prepare(sql).get(...a);
-  const receitas_cents = sum(`SELECT COALESCE(SUM(valor_cents),0) c FROM incomes WHERE household_id=? AND substr(data,1,7)=?`, hid, mes).c;
-  const despesas_cents = sum(`SELECT COALESCE(SUM(valor_cents),0) c FROM expenses WHERE household_id=? AND competencia=?`, hid, mes).c;
-  const por_categoria = db.prepare(`SELECT categoria, SUM(valor_cents) cents, COUNT(*) n FROM expenses WHERE household_id=? AND competencia=? GROUP BY categoria ORDER BY cents DESC`).all(hid, mes);
-  const por_status = db.prepare(`SELECT CASE WHEN status='Em aberto' AND vencimento < ? THEN 'Vencido' ELSE status END status, SUM(valor_cents) cents, COUNT(*) n
-    FROM expenses WHERE household_id=? AND competencia=? GROUP BY 1 ORDER BY 1`).all(t, hid, mes);
+  const sumDesp = async (m) => (await db.get(`SELECT COALESCE(SUM(valor_cents),0) c FROM expenses WHERE household_id=? AND competencia=?`, hid, m)).c;
+  const sumRec = async (m) => (await db.get(`SELECT COALESCE(SUM(valor_cents),0) c FROM incomes WHERE household_id=? AND substr(data,1,7)=?`, hid, m)).c;
   const serieMeses = Array.from({ length: 12 }, (_, i) => addMonths(mes, i - 11));
-  const dsp = Object.fromEntries(db.prepare(`SELECT competencia m, SUM(valor_cents) c FROM expenses WHERE household_id=? AND competencia BETWEEN ? AND ? GROUP BY 1`).all(hid, serieMeses[0], mes).map((r) => [r.m, r.c]));
-  const rec = Object.fromEntries(db.prepare(`SELECT substr(data,1,7) m, SUM(valor_cents) c FROM incomes WHERE household_id=? AND substr(data,1,7) BETWEEN ? AND ? GROUP BY 1`).all(hid, serieMeses[0], mes).map((r) => [r.m, r.c]));
-  const serie = serieMeses.map((m) => ({ mes: m, despesas_cents: dsp[m] || 0, receitas_cents: rec[m] || 0 }));
-  const vencidas = db.prepare(`SELECT * FROM expenses WHERE household_id=? AND status='Em aberto' AND vencimento < ? ORDER BY vencimento LIMIT 50`).all(hid, t);
-  const proximas = db.prepare(`SELECT * FROM expenses WHERE household_id=? AND status='Em aberto' AND vencimento BETWEEN ? AND ? ORDER BY vencimento LIMIT 50`).all(hid, t, addDays(t, 15));
-  const maiores = db.prepare(`SELECT * FROM expenses WHERE household_id=? AND competencia=? ORDER BY valor_cents DESC LIMIT 5`).all(hid, mes);
   const ant = addMonths(mes, -1);
-  const anterior = { mes: ant, despesas_cents: dsp[ant] ?? sum(`SELECT COALESCE(SUM(valor_cents),0) c FROM expenses WHERE household_id=? AND competencia=?`, hid, ant).c,
-    receitas_cents: rec[ant] ?? sum(`SELECT COALESCE(SUM(valor_cents),0) c FROM incomes WHERE household_id=? AND substr(data,1,7)=?`, hid, ant).c };
-  const bancos = sum(`SELECT SUM(balance_cents) c, COUNT(*) n FROM bank_accounts WHERE household_id=? AND type='BANK'`, hid);
+  const [receitas_cents, despesas_cents, por_categoria, por_status, dspRows, recRows, vencidas, proximas, maiores, bancos] = await Promise.all([
+    sumRec(mes), sumDesp(mes),
+    db.all(`SELECT categoria, SUM(valor_cents) cents, COUNT(*) n FROM expenses WHERE household_id=? AND competencia=? GROUP BY categoria ORDER BY cents DESC`, hid, mes),
+    db.all(`SELECT (CASE WHEN status='Em aberto' AND vencimento < ? THEN 'Vencido' ELSE status END) AS status, SUM(valor_cents) cents, COUNT(*) n
+      FROM expenses WHERE household_id=? AND competencia=? GROUP BY 1 ORDER BY 1`, t, hid, mes),
+    db.all(`SELECT competencia m, SUM(valor_cents) c FROM expenses WHERE household_id=? AND competencia BETWEEN ? AND ? GROUP BY 1`, hid, serieMeses[0], mes),
+    db.all(`SELECT substr(data,1,7) m, SUM(valor_cents) c FROM incomes WHERE household_id=? AND substr(data,1,7) BETWEEN ? AND ? GROUP BY 1`, hid, serieMeses[0], mes),
+    db.all(`SELECT * FROM expenses WHERE household_id=? AND status='Em aberto' AND vencimento < ? ORDER BY vencimento LIMIT 50`, hid, t),
+    db.all(`SELECT * FROM expenses WHERE household_id=? AND status='Em aberto' AND vencimento BETWEEN ? AND ? ORDER BY vencimento LIMIT 50`, hid, t, addDays(t, 15)),
+    db.all(`SELECT * FROM expenses WHERE household_id=? AND competencia=? ORDER BY valor_cents DESC LIMIT 5`, hid, mes),
+    db.get(`SELECT SUM(balance_cents) c, COUNT(*) n FROM bank_accounts WHERE household_id=? AND type='BANK'`, hid),
+  ]);
+  const dsp = Object.fromEntries(dspRows.map((r) => [r.m, r.c])), rec = Object.fromEntries(recRows.map((r) => [r.m, r.c]));
+  const serie = serieMeses.map((m) => ({ mes: m, despesas_cents: dsp[m] || 0, receitas_cents: rec[m] || 0 }));
+  const anterior = { mes: ant, despesas_cents: dsp[ant] ?? (await sumDesp(ant)), receitas_cents: rec[ant] ?? (await sumRec(ant)) };
   return { mes, receitas_cents, despesas_cents, por_categoria, por_status, serie, vencidas, proximas, maiores, anterior, saldo_bancos_cents: bancos.n ? bancos.c : null };
 }
 
@@ -54,146 +55,155 @@ export default function financeRoutes(ctx) {
   const hid = (req) => req.user.household_id;
   const mesParam = (v) => { const m = v || today().slice(0, 7); if (!isMonth(m)) throw bad('mês inválido (use AAAA-MM)'); return m; };
   const idParam = (req) => { const id = Number(req.params.id); if (!Number.isInteger(id)) throw bad('id inválido'); return id; };
+  const getExp = (id, h) => db.get('SELECT * FROM expenses WHERE id = ? AND household_id = ?', id, h);
 
   r.get('/categorias', (_q, res) => res.json(CATEGORIAS));
-  r.get('/resumo', (req, res) => res.json(resumoOut(resumoMes(db, hid(req), mesParam(req.query.mes)))));
+  r.get('/resumo', async (req, res) => res.json(resumoOut(await resumoMes(db, hid(req), mesParam(req.query.mes)))));
 
   // ---- Despesas ----
-  const expBody = (b, partial = null) => {
+  const expBody = (b) => {
     const vencimento = date(b.vencimento, { name: 'vencimento' });
     const pago = b.pago === true || b.status === 'Pago';
     return {
-      descricao: str(b.descricao, { required: true, name: 'descrição', max: 160 }),
-      valor_cents: money(b.valor),
-      vencimento,
+      descricao: str(b.descricao, { required: true, name: 'descrição', max: 160 }), valor_cents: money(b.valor), vencimento,
       competencia: b.competencia ? (isMonth(b.competencia) ? b.competencia : (() => { throw bad('competência inválida'); })()) : vencimento.slice(0, 7),
-      categoria: str(b.categoria, { max: 40 }) || 'Custo Variável',
-      status: pago ? 'Pago' : 'Em aberto',
-      pago_em: pago ? date(b.pagoEm, { name: 'data de pagamento', required: false }) || today() : null,
-      nota: str(b.nota, { max: 500 }),
+      categoria: str(b.categoria, { max: 40 }) || 'Custo Variável', status: pago ? 'Pago' : 'Em aberto',
+      pago_em: pago ? date(b.pagoEm, { name: 'data de pagamento', required: false }) || today() : null, nota: str(b.nota, { max: 500 }),
     };
   };
-  r.get('/despesas', (req, res) => {
+  r.get('/despesas', async (req, res) => {
     const where = ['household_id = ?'], args = [hid(req)];
     if (req.query.mes) { where.push('competencia = ?'); args.push(mesParam(req.query.mes)); }
-    if (req.query.q) { where.push('descricao LIKE ?'); args.push(`%${String(req.query.q).slice(0, 60)}%`); }
+    if (req.query.q) { where.push('descricao ILIKE ?'); args.push(`%${String(req.query.q).slice(0, 60)}%`); }
     if (req.query.categoria) { where.push('categoria = ?'); args.push(String(req.query.categoria)); }
     const t = today();
     if (req.query.status === 'Vencido') { where.push(`status='Em aberto' AND vencimento < ?`); args.push(t); }
     else if (req.query.status === 'Em aberto') { where.push(`status='Em aberto' AND vencimento >= ?`); args.push(t); }
     else if (req.query.status === 'Pago') where.push(`status='Pago'`);
-    res.json(db.prepare(`SELECT * FROM expenses WHERE ${where.join(' AND ')} ORDER BY vencimento, id LIMIT 1000`).all(...args).map(expOut));
+    res.json((await db.all(`SELECT * FROM expenses WHERE ${where.join(' AND ')} ORDER BY vencimento, id LIMIT 1000`, ...args)).map(expOut));
   });
-  r.post('/despesas', (req, res) => {
+  r.post('/despesas', async (req, res) => {
     const e = expBody(req.body);
-    const id = db.prepare(`INSERT INTO expenses (household_id, descricao, valor_cents, vencimento, competencia, categoria, status, pago_em, nota) VALUES (?,?,?,?,?,?,?,?,?)`)
-      .run(hid(req), e.descricao, e.valor_cents, e.vencimento, e.competencia, e.categoria, e.status, e.pago_em, e.nota).lastInsertRowid;
-    res.status(201).json(expOut(db.prepare('SELECT * FROM expenses WHERE id = ?').get(id)));
+    const id = await db.insert(`INSERT INTO expenses (household_id, descricao, valor_cents, vencimento, competencia, categoria, status, pago_em, nota) VALUES (?,?,?,?,?,?,?,?,?)`,
+      hid(req), e.descricao, e.valor_cents, e.vencimento, e.competencia, e.categoria, e.status, e.pago_em, e.nota);
+    res.status(201).json(expOut(await getExp(id, hid(req))));
   });
-  r.put('/despesas/:id', (req, res) => {
+  r.put('/despesas/:id', async (req, res) => {
     const id = idParam(req);
-    const cur = db.prepare('SELECT * FROM expenses WHERE id = ? AND household_id = ?').get(id, hid(req));
+    const cur = await getExp(id, hid(req));
     if (!cur) throw new HttpError(404, 'Despesa não encontrada');
     const e = expBody({ competencia: cur.competencia, ...req.body });
-    db.prepare(`UPDATE expenses SET descricao=?, valor_cents=?, vencimento=?, competencia=?, categoria=?, status=?, pago_em=?, nota=? WHERE id=?`)
-      .run(e.descricao, e.valor_cents, e.vencimento, req.body.competencia || (req.body.vencimento !== cur.vencimento ? e.vencimento.slice(0, 7) : cur.competencia), e.categoria, e.status, e.pago_em, e.nota, id);
-    res.json(expOut(db.prepare('SELECT * FROM expenses WHERE id = ?').get(id)));
+    const comp = req.body.competencia || (req.body.vencimento !== cur.vencimento ? e.vencimento.slice(0, 7) : cur.competencia);
+    await db.run(`UPDATE expenses SET descricao=?, valor_cents=?, vencimento=?, competencia=?, categoria=?, status=?, pago_em=?, nota=? WHERE id=?`,
+      e.descricao, e.valor_cents, e.vencimento, comp, e.categoria, e.status, e.pago_em, e.nota, id);
+    res.json(expOut(await getExp(id, hid(req))));
   });
-  r.delete('/despesas/:id', (req, res) => {
+  r.delete('/despesas/:id', async (req, res) => {
     const id = idParam(req);
-    const cur = db.prepare('SELECT * FROM expenses WHERE id = ? AND household_id = ?').get(id, hid(req));
-    if (!cur) throw new HttpError(404, 'Despesa não encontrada');
-    db.prepare('UPDATE bank_transactions SET expense_id = NULL, processed = 1 WHERE expense_id = ?').run(id);
-    db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
+    if (!(await getExp(id, hid(req)))) throw new HttpError(404, 'Despesa não encontrada');
+    await db.run('UPDATE bank_transactions SET expense_id = NULL, processed = 1 WHERE expense_id = ? AND household_id = ?', id, hid(req));
+    await db.run('DELETE FROM expenses WHERE id = ?', id);
     res.json({ ok: true });
   });
-  r.post('/despesas/:id/pagar', (req, res) => {
+  r.post('/despesas/:id/pagar', async (req, res) => {
     const id = idParam(req);
     const pagoEm = date(req.body?.pagoEm, { name: 'data de pagamento', required: false }) || today();
-    const x = db.prepare(`UPDATE expenses SET status='Pago', pago_em=? WHERE id=? AND household_id=?`).run(pagoEm, id, hid(req));
-    if (!x.changes) throw new HttpError(404, 'Despesa não encontrada');
-    res.json(expOut(db.prepare('SELECT * FROM expenses WHERE id = ?').get(id)));
+    if (!(await db.run(`UPDATE expenses SET status='Pago', pago_em=? WHERE id=? AND household_id=?`, pagoEm, id, hid(req))).changes) throw new HttpError(404, 'Despesa não encontrada');
+    res.json(expOut(await getExp(id, hid(req))));
   });
-  r.post('/despesas/:id/reabrir', (req, res) => {
+  r.post('/despesas/:id/reabrir', async (req, res) => {
     const id = idParam(req);
-    const x = db.prepare(`UPDATE expenses SET status='Em aberto', pago_em=NULL, baixa_auto=0 WHERE id=? AND household_id=?`).run(id, hid(req));
-    if (!x.changes) throw new HttpError(404, 'Despesa não encontrada');
-    res.json(expOut(db.prepare('SELECT * FROM expenses WHERE id = ?').get(id)));
+    if (!(await db.run(`UPDATE expenses SET status='Em aberto', pago_em=NULL, baixa_auto=0 WHERE id=? AND household_id=?`, id, hid(req))).changes) throw new HttpError(404, 'Despesa não encontrada');
+    res.json(expOut(await getExp(id, hid(req))));
   });
 
   // ---- Receitas ----
   const incBody = (b) => ({ descricao: str(b.descricao, { required: true, name: 'descrição', max: 160 }), valor_cents: money(b.valor), data: date(b.data), nota: str(b.nota, { max: 500 }) });
-  r.get('/receitas', (req, res) => {
+  const getInc = (id, h) => db.get('SELECT * FROM incomes WHERE id = ? AND household_id = ?', id, h);
+  r.get('/receitas', async (req, res) => {
     const where = ['household_id = ?'], args = [hid(req)];
     if (req.query.mes) { where.push('substr(data,1,7) = ?'); args.push(mesParam(req.query.mes)); }
-    res.json(db.prepare(`SELECT * FROM incomes WHERE ${where.join(' AND ')} ORDER BY data DESC, id DESC LIMIT 1000`).all(...args).map(incOut));
+    res.json((await db.all(`SELECT * FROM incomes WHERE ${where.join(' AND ')} ORDER BY data DESC, id DESC LIMIT 1000`, ...args)).map(incOut));
   });
-  r.post('/receitas', (req, res) => {
+  r.post('/receitas', async (req, res) => {
     const i = incBody(req.body);
-    const id = db.prepare('INSERT INTO incomes (household_id, descricao, valor_cents, data, nota) VALUES (?,?,?,?,?)').run(hid(req), i.descricao, i.valor_cents, i.data, i.nota).lastInsertRowid;
-    res.status(201).json(incOut(db.prepare('SELECT * FROM incomes WHERE id = ?').get(id)));
+    const id = await db.insert('INSERT INTO incomes (household_id, descricao, valor_cents, data, nota) VALUES (?,?,?,?,?)', hid(req), i.descricao, i.valor_cents, i.data, i.nota);
+    res.status(201).json(incOut(await getInc(id, hid(req))));
   });
-  r.put('/receitas/:id', (req, res) => {
+  r.put('/receitas/:id', async (req, res) => {
     const id = idParam(req), i = incBody(req.body);
-    const x = db.prepare('UPDATE incomes SET descricao=?, valor_cents=?, data=?, nota=? WHERE id=? AND household_id=?').run(i.descricao, i.valor_cents, i.data, i.nota, id, hid(req));
-    if (!x.changes) throw new HttpError(404, 'Receita não encontrada');
-    res.json(incOut(db.prepare('SELECT * FROM incomes WHERE id = ?').get(id)));
+    if (!(await db.run('UPDATE incomes SET descricao=?, valor_cents=?, data=?, nota=? WHERE id=? AND household_id=?', i.descricao, i.valor_cents, i.data, i.nota, id, hid(req))).changes) throw new HttpError(404, 'Receita não encontrada');
+    res.json(incOut(await getInc(id, hid(req))));
   });
-  r.delete('/receitas/:id', (req, res) => {
+  r.delete('/receitas/:id', async (req, res) => {
     const id = idParam(req);
-    db.prepare('UPDATE bank_transactions SET income_id = NULL, processed = 1 WHERE income_id = ?').run(id);
-    if (!db.prepare('DELETE FROM incomes WHERE id=? AND household_id=?').run(id, hid(req)).changes) throw new HttpError(404, 'Receita não encontrada');
+    if (!(await getInc(id, hid(req)))) throw new HttpError(404, 'Receita não encontrada');
+    await db.run('UPDATE bank_transactions SET income_id = NULL, processed = 1 WHERE income_id = ? AND household_id = ?', id, hid(req));
+    await db.run('DELETE FROM incomes WHERE id=?', id);
     res.json({ ok: true });
   });
 
   // ---- Dívidas ----
-  const debtBody = (b) => {
-    const face = money(b.face, { name: 'valor de face' }), neg = money(b.negociacao, { name: 'valor de negociação', allowZero: true });
-    return { credor: str(b.credor, { required: true, name: 'credor', max: 120 }), origem: str(b.origem, { max: 120 }), face_cents: face, negociacao_cents: neg,
-      vencimento: date(b.vencimento, { name: 'vencimento', required: false }), nota: str(b.nota, { max: 500 }) };
-  };
-  const planoAtual = (req) => planoDividas(db.prepare('SELECT * FROM debts WHERE household_id = ?').all(hid(req)), today().slice(0, 7));
-  r.get('/dividas', (req, res) => res.json(db.prepare('SELECT * FROM debts WHERE household_id = ? ORDER BY quitada, negociacao_cents, id').all(hid(req)).map(debtOut)));
-  r.post('/dividas', (req, res) => {
+  const debtBody = (b) => ({
+    credor: str(b.credor, { required: true, name: 'credor', max: 120 }), origem: str(b.origem, { max: 120 }),
+    face_cents: money(b.face, { name: 'valor de face' }), negociacao_cents: money(b.negociacao, { name: 'valor de negociação', allowZero: true }),
+    vencimento: date(b.vencimento, { name: 'vencimento', required: false }), nota: str(b.nota, { max: 500 }),
+  });
+  const getDebt = (id, h) => db.get('SELECT * FROM debts WHERE id = ? AND household_id = ?', id, h);
+  r.get('/dividas', async (req, res) => res.json((await db.all('SELECT * FROM debts WHERE household_id = ? ORDER BY quitada, negociacao_cents, id', hid(req))).map(debtOut)));
+  r.post('/dividas', async (req, res) => {
     const d = debtBody(req.body);
-    const id = db.prepare('INSERT INTO debts (household_id, credor, origem, face_cents, negociacao_cents, vencimento, nota) VALUES (?,?,?,?,?,?,?)')
-      .run(hid(req), d.credor, d.origem, d.face_cents, d.negociacao_cents, d.vencimento, d.nota).lastInsertRowid;
-    res.status(201).json(debtOut(db.prepare('SELECT * FROM debts WHERE id = ?').get(id)));
+    const id = await db.insert('INSERT INTO debts (household_id, credor, origem, face_cents, negociacao_cents, vencimento, nota) VALUES (?,?,?,?,?,?,?)', hid(req), d.credor, d.origem, d.face_cents, d.negociacao_cents, d.vencimento, d.nota);
+    res.status(201).json(debtOut(await getDebt(id, hid(req))));
   });
-  r.put('/dividas/:id', (req, res) => {
+  // Importação em lote (ex.: relatório do Serasa convertido em CSV/planilha). Ignora duplicadas (credor + face).
+  r.post('/dividas/importar', async (req, res) => {
+    const linhas = Array.isArray(req.body.linhas) ? req.body.linhas : null;
+    if (!linhas || !linhas.length || linhas.length > 300) throw bad('envie de 1 a 300 linhas');
+    const novas = linhas.map((l, i) => { try { return debtBody(l); } catch (e) { throw bad(`linha ${i + 1}: ${e.message}`); } });
+    const out = await db.tx(async (t) => {
+      let importadas = 0, duplicadas = 0;
+      for (const d of novas) {
+        const dup = await t.get('SELECT 1 x FROM debts WHERE household_id = ? AND lower(credor) = lower(?) AND face_cents = ?', hid(req), d.credor, d.face_cents);
+        if (dup) { duplicadas++; continue; }
+        await t.run('INSERT INTO debts (household_id, credor, origem, face_cents, negociacao_cents, vencimento, nota) VALUES (?,?,?,?,?,?,?)', hid(req), d.credor, d.origem, d.face_cents, d.negociacao_cents, d.vencimento, d.nota);
+        importadas++;
+      }
+      return { importadas, duplicadas };
+    });
+    await audit(db, req, 'importar_dividas', JSON.stringify(out));
+    res.status(201).json(out);
+  });
+  r.put('/dividas/:id', async (req, res) => {
     const id = idParam(req), d = debtBody(req.body);
-    const x = db.prepare('UPDATE debts SET credor=?, origem=?, face_cents=?, negociacao_cents=?, vencimento=?, nota=? WHERE id=? AND household_id=?')
-      .run(d.credor, d.origem, d.face_cents, d.negociacao_cents, d.vencimento, d.nota, id, hid(req));
-    if (!x.changes) throw new HttpError(404, 'Dívida não encontrada');
-    res.json(debtOut(db.prepare('SELECT * FROM debts WHERE id = ?').get(id)));
+    if (!(await db.run('UPDATE debts SET credor=?, origem=?, face_cents=?, negociacao_cents=?, vencimento=?, nota=? WHERE id=? AND household_id=?', d.credor, d.origem, d.face_cents, d.negociacao_cents, d.vencimento, d.nota, id, hid(req))).changes) throw new HttpError(404, 'Dívida não encontrada');
+    res.json(debtOut(await getDebt(id, hid(req))));
   });
-  r.delete('/dividas/:id', (req, res) => {
-    if (!db.prepare('DELETE FROM debts WHERE id=? AND household_id=?').run(idParam(req), hid(req)).changes) throw new HttpError(404, 'Dívida não encontrada');
+  r.delete('/dividas/:id', async (req, res) => {
+    if (!(await db.run('DELETE FROM debts WHERE id=? AND household_id=?', idParam(req), hid(req))).changes) throw new HttpError(404, 'Dívida não encontrada');
     res.json({ ok: true });
   });
-  r.post('/dividas/:id/quitar', (req, res) => {
+  r.post('/dividas/:id/quitar', async (req, res) => {
     const id = idParam(req);
-    const x = db.prepare('UPDATE debts SET quitada=1, quitada_em=? WHERE id=? AND household_id=?').run(date(req.body?.quitadaEm, { required: false }) || today(), id, hid(req));
-    if (!x.changes) throw new HttpError(404, 'Dívida não encontrada');
-    res.json(debtOut(db.prepare('SELECT * FROM debts WHERE id = ?').get(id)));
+    if (!(await db.run('UPDATE debts SET quitada=1, quitada_em=? WHERE id=? AND household_id=?', date(req.body?.quitadaEm, { required: false }) || today(), id, hid(req))).changes) throw new HttpError(404, 'Dívida não encontrada');
+    res.json(debtOut(await getDebt(id, hid(req))));
   });
-  r.post('/dividas/:id/reabrir', (req, res) => {
+  r.post('/dividas/:id/reabrir', async (req, res) => {
     const id = idParam(req);
-    const x = db.prepare('UPDATE debts SET quitada=0, quitada_em=NULL WHERE id=? AND household_id=?').run(id, hid(req));
-    if (!x.changes) throw new HttpError(404, 'Dívida não encontrada');
-    res.json(debtOut(db.prepare('SELECT * FROM debts WHERE id = ?').get(id)));
+    if (!(await db.run('UPDATE debts SET quitada=0, quitada_em=NULL WHERE id=? AND household_id=?', id, hid(req))).changes) throw new HttpError(404, 'Dívida não encontrada');
+    res.json(debtOut(await getDebt(id, hid(req))));
   });
-  r.get('/dividas-plano', (req, res) => {
-    const p = planoAtual(req);
+  r.get('/dividas-plano', async (req, res) => {
+    const p = planoDividas(await db.all('SELECT * FROM debts WHERE household_id = ?', hid(req)), today().slice(0, 7));
     res.json({ inicio: p.inicio, janela: p.janela,
       itens: p.itens.map((i) => ({ ordem: i.ordem, id: i.id, credor: i.credor, origem: i.origem, face: fromCents(i.face_cents), negociacao: fromCents(i.negociacao_cents), desconto: fromCents(i.desconto_cents), descontoPct: i.desconto_pct, mes: i.mes })),
       totais: { face: fromCents(p.totais.face_cents), negociacao: fromCents(p.totais.negociacao_cents), desconto: fromCents(p.totais.desconto_cents), esforcoMensal: fromCents(p.totais.esforco_mensal_cents) } });
   });
 
   // ---- Importação única (planilha de despesas) ----
-  r.post('/importar/despesas', (req, res) => {
-    const out = importDespesas(db, hid(req), req.body);
-    audit(db, req, 'importar_despesas', `${out.imported} lançamentos`);
+  r.post('/importar/despesas', async (req, res) => {
+    const out = await importDespesas(db, hid(req), req.body);
+    await audit(db, req, 'importar_despesas', `${out.imported} lançamentos`);
     res.status(out.skipped ? 409 : 201).json(out);
   });
   return r;

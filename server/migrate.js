@@ -1,5 +1,4 @@
 import { toCents } from './util.js';
-import { tx } from './db.js';
 
 const MONTH_KEYS = {
   Janeiro: '01', Fevereiro: '02', 'Março': '03', Abril: '04', Maio: '05', Junho: '06',
@@ -52,12 +51,16 @@ export function parseDespesas(json) {
 }
 
 // Importação única: só com a tabela vazia, nunca sobrescreve.
-export function importDespesas(db, hid, json) {
-  const have = db.prepare('SELECT COUNT(*) n FROM expenses WHERE household_id = ?').get(hid).n;
+export async function importDespesas(db, hid, json) {
+  const have = (await db.get('SELECT COUNT(*) n FROM expenses WHERE household_id = ?', hid)).n;
   if (have > 0) return { imported: 0, skipped: true, reason: 'A tabela de despesas não está vazia; importação única não sobrescreve dados.', warnings: [] };
   const { rows, warnings } = parseDespesas(json);
-  const ins = db.prepare(`INSERT INTO expenses (household_id, descricao, valor_cents, vencimento, competencia, categoria, status, pago_em, origem)
-    VALUES (?,?,?,?,?,?,?,?, 'migracao')`);
-  tx(db, () => { for (const r of rows) ins.run(hid, r.descricao, r.valor_cents, r.vencimento, r.competencia, r.categoria, r.status, r.pago_em); });
+  await db.tx(async (t) => {
+    for (let i = 0; i < rows.length; i += 100) {
+      const part = rows.slice(i, i + 100);
+      await t.run(`INSERT INTO expenses (household_id, descricao, valor_cents, vencimento, competencia, categoria, status, pago_em, origem) VALUES ${part.map(() => "(?,?,?,?,?,?,?,?,'migracao')").join(',')}`,
+        ...part.flatMap((r) => [hid, r.descricao, r.valor_cents, r.vencimento, r.competencia, r.categoria, r.status, r.pago_em]));
+    }
+  });
   return { imported: rows.length, skipped: false, warnings };
 }

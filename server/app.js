@@ -10,6 +10,7 @@ import contaRoutes from './routes/conta.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
+// Express 5 encaminha rejeições de handlers async para o handler de erro abaixo.
 export function createApp(ctx) {
   const app = express();
   app.disable('x-powered-by');
@@ -47,10 +48,9 @@ export function createApp(ctx) {
   app.use(express.static(PUBLIC, { extensions: ['html'] }));
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Rota não encontrada')));
 
-  // Express 4 não captura rejeições de handlers async: embrulha via wrapper abaixo.
   app.use((err, _req, res, _next) => {
     if (err.type === 'entity.parse.failed') return res.status(400).json({ erro: 'JSON inválido' });
-    if (err.status && err.status < 500) return res.status(err.status).json({ erro: err.message });
+    if (err instanceof HttpError || (err.status && err.status < 500)) return res.status(err.status).json({ erro: err.message }); // mensagens de HttpError são seguras (sem segredos)
     console.error('[erro]', err.message); // nunca registrar corpo/credenciais
     res.status(500).json({ erro: 'Erro interno' });
   });
