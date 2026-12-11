@@ -4,6 +4,8 @@
 
 [build.environment]
   NODE_VERSION = "22"
+  # NODE_ENV e AWS_LAMBDA_JS_RUNTIME não são segredos (valores como "production"); sem isso o scanner da Netlify falha o build
+  SECRETS_SCAN_OMIT_KEYS = "NODE_ENV,AWS_LAMBDA_JS_RUNTIME"
 
 [functions]
   directory = "netlify/functions"
