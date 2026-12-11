@@ -1,6 +1,5 @@
 import express from 'express';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { HttpError } from './util.js';
 import authRoutes, { authMiddleware } from './routes/auth.js';
 import financeRoutes from './routes/finance.js';
@@ -8,7 +7,7 @@ import bankRoutes from './routes/bank.js';
 import consultorRoutes from './routes/consultor.js';
 import contaRoutes from './routes/conta.js';
 
-const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+const PUBLIC = path.join(process.cwd(), 'public'); // sem import.meta: o bundle da Netlify é CJS (na Netlify o CDN serve o estático)
 
 // Express 5 encaminha rejeições de handlers async para o handler de erro abaixo.
 export function createApp(ctx) {
