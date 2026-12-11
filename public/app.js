@@ -1,0 +1,347 @@
+// CFO Pessoal — SPA sem dependências. Todo texto dinâmico passa por esc() (sem innerHTML cru).
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const brl = (n) => (n == null ? '—' : Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
+const fdate = (d) => (d ? d.slice(0, 10).split('-').reverse().join('/') : '—');
+const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const mlabel = (m) => `${MESES[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}`;
+const mshort = (m) => MESES[Number(m.slice(5)) - 1].slice(0, 3);
+const shift = (m, n) => { const d = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5) - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+const hoje = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+
+const S = { user: null, view: 'visao', mes: hoje().slice(0, 7), cats: [], filtros: { q: '', status: '', categoria: '' }, txFiltro: 'revisar' };
+
+async function api(method, path, body) {
+  const res = await fetch('/api' + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && S.user) { S.user = null; render(); }
+  if (!res.ok) throw new Error(data.erro || `Erro ${res.status}`);
+  return data;
+}
+function toast(msg, err = false) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
+  $('#toasts').append(t); setTimeout(() => t.remove(), err ? 6500 : 3200);
+}
+const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message, true); } };
+
+// Markdown mínimo e seguro (escapa primeiro).
+function md(text) {
+  const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|\s)_(.+?)_(?=\s|$|[.,;])/g, '$1<em>$2</em>');
+  let out = '', list = null;
+  const close = () => { if (list) { out += `</${list}>`; list = null; } };
+  for (const line of String(text).split('\n')) {
+    let m;
+    if ((m = /^(#{1,3})\s+(.*)/.exec(line))) { close(); out += `<h${m[1].length === 1 ? 2 : m[1].length}>${inline(m[2])}</h${m[1].length === 1 ? 2 : m[1].length}>`; }
+    else if ((m = /^\s*[-*]\s+(.*)/.exec(line))) { if (list !== 'ul') { close(); out += '<ul>'; list = 'ul'; } out += `<li>${inline(m[1])}</li>`; }
+    else if ((m = /^\s*\d+\.\s+(.*)/.exec(line))) { if (list !== 'ol') { close(); out += '<ol>'; list = 'ol'; } out += `<li>${inline(m[1])}</li>`; }
+    else if (!line.trim()) close();
+    else { close(); out += `<p>${inline(line)}</p>`; }
+  }
+  close(); return out;
+}
+
+// ---------- modal / formulário ----------
+function formModal({ title, fields, values = {}, submit = 'Salvar', onSave }) {
+  const dlg = $('#modal');
+  const input = (f) => {
+    const v = values[f.name] ?? f.default ?? '';
+    const common = `name="${f.name}" ${f.required ? 'required' : ''} ${f.autocomplete ? `autocomplete="${f.autocomplete}"` : ''}`;
+    if (f.type === 'select') return `<select ${common}>${f.options.map((o) => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+    if (f.type === 'textarea') return `<textarea ${common} rows="2">${esc(v)}</textarea>`;
+    if (f.type === 'checkbox') return `<input type="checkbox" ${common} ${v ? 'checked' : ''} style="width:auto">`;
+    return `<input type="${f.type || 'text'}" ${common} ${f.step ? `step="${f.step}"` : ''} ${f.min != null ? `min="${f.min}"` : ''} value="${esc(v)}">`;
+  };
+  dlg.innerHTML = `<form class="form" method="dialog"><h2>${esc(title)}</h2>
+    ${fields.map((f) => f.row ? '' : `<label>${esc(f.label)}${input(f)}${f.hint ? `<span class="small">${esc(f.hint)}</span>` : ''}</label>`).join('')}
+    <div class="row sp"><button type="button" class="btn" value="cancel">Cancelar</button><button class="btn primary" id="msubmit">${esc(submit)}</button></div></form>`;
+  const form = $('form', dlg);
+  $('[value=cancel]', dlg).onclick = () => dlg.close();
+  form.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    const data = {};
+    for (const f of fields) { const el = form.elements[f.name]; data[f.name] = f.type === 'checkbox' ? el.checked : el.value; }
+    $('#msubmit').disabled = true;
+    try { await onSave(data); dlg.close(); } finally { $('#msubmit').disabled = false; }
+  });
+  dlg.showModal();
+}
+
+// ---------- shell ----------
+const NAV = [['visao', 'Visão geral', '▦'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
+
+function render() {
+  const app = $('#app');
+  if (!S.user) return renderAuth(app);
+  app.innerHTML = `<div class="shell"><nav class="side" aria-label="Principal">
+    <div class="brand"><i><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l5-6 4 4 7-9"/></svg></i>CFO Pessoal</div>
+    ${NAV.map(([k, l, i]) => `<button class="nav" data-act="nav" data-v="${k}" ${S.view === k ? 'aria-current="page"' : ''}><span aria-hidden="true">${i}</span>${l}${k === 'bancos' && S.revisar ? `<span class="badge warn">${S.revisar}</span>` : ''}</button>`).join('')}
+    <div class="grow"></div><div class="small muted" style="padding:6px 10px">${esc(S.user.nome)}<br>${esc(S.user.household.nome)}</div>
+    <button class="nav" data-act="logout">Sair</button></nav><main class="main" id="view"></main></div>`;
+  loadView();
+}
+const loadView = guard(async () => {
+  const v = $('#view');
+  v.innerHTML = '<p class="muted">Carregando…</p>';
+  await ({ visao, despesas, receitas, dividas, bancos, consultor, conta }[S.view])(v);
+});
+
+function monthBar(title, extra = '') {
+  return `<div class="top"><h1>${esc(title)}</h1>${extra}<div class="monthpick"><button class="btn sm" data-act="mes" data-n="-1" aria-label="Mês anterior">‹</button><b>${mlabel(S.mes)}</b><button class="btn sm" data-act="mes" data-n="1" aria-label="Próximo mês">›</button></div></div>`;
+}
+
+// ---------- Visão geral ----------
+async function visao(v) {
+  const [r, b] = await Promise.all([api('GET', `/resumo?mes=${S.mes}`), api('GET', '/bancos')]);
+  S.revisar = b.revisar;
+  const aberto = r.porStatus.filter((s) => s.status !== 'Pago').reduce((s, x) => s + x.total, 0);
+  const max = Math.max(1, ...r.serie.map((s) => Math.max(s.despesas, s.receitas)));
+  const bw = 100 / r.serie.length;
+  const chart = `<svg class="chart" viewBox="0 0 400 190" role="img" aria-label="Receitas e despesas dos últimos 12 meses">
+    ${r.serie.map((s, i) => { const x = i * 33 + 4, hd = (s.despesas / max) * 150, hr = (s.receitas / max) * 150;
+      return `<rect x="${x}" y="${160 - hr}" width="13" height="${hr}" rx="2" fill="var(--ok)" opacity=".85"><title>${mlabel(s.mes)} · receitas ${brl(s.receitas)}</title></rect>
+      <rect x="${x + 14}" y="${160 - hd}" width="13" height="${hd}" rx="2" fill="var(--brand)"><title>${mlabel(s.mes)} · despesas ${brl(s.despesas)}</title></rect>
+      <text x="${x + 13}" y="176" text-anchor="middle">${mshort(s.mes)}</text>`; }).join('')}</svg>`;
+  const tot = r.porCategoria.reduce((s, c) => s + c.total, 0) || 1;
+  const lista = (arr, vazio) => arr.length ? `<div class="scroll"><table><tbody>${arr.map((e) => `<tr><td>${esc(e.descricao)}<div class="small muted">${fdate(e.vencimento)}</div></td><td class="r num">${brl(e.valor)}</td>
+    <td class="act"><button class="btn sm" data-act="pagar" data-id="${e.id}">Dar baixa</button></td></tr>`).join('')}</tbody></table></div>` : `<div class="empty">${vazio}</div>`;
+  v.innerHTML = `${monthBar('Visão geral')}
+    ${b.alertas.map((a) => `<div class="alert ${a.tipo === 'erro' ? 'bad' : ''}" style="margin-bottom:10px">${esc(a.mensagem)}</div>`).join('')}
+    <div class="grid g4">
+      <div class="card kpi"><div class="label">Receitas</div><div class="value num ok">${brl(r.receitas)}</div></div>
+      <div class="card kpi"><div class="label">Despesas</div><div class="value num">${brl(r.despesas)}</div><div class="small muted">mês anterior ${brl(r.anterior.despesas)}</div></div>
+      <div class="card kpi"><div class="label">Saldo do mês</div><div class="value num ${r.saldo < 0 ? 'bad' : 'ok'}">${brl(r.saldo)}</div></div>
+      <div class="card kpi"><div class="label">A pagar no mês</div><div class="value num ${aberto ? 'warn' : ''}">${brl(aberto)}</div>${r.saldoEmConta != null ? `<div class="small muted">em conta ${brl(r.saldoEmConta)}</div>` : '<div class="small muted">conecte seus bancos</div>'}</div>
+    </div>
+    <div class="grid g3" style="margin-top:14px">
+      <div class="card"><h3>Últimos 12 meses <span class="small muted">(<span class="ok">■</span> receitas · <span style="color:var(--brand)">■</span> despesas)</span></h3>${chart}</div>
+      <div class="card"><h3>Por status</h3>${r.porStatus.length ? r.porStatus.map((s) => `<div class="row sp" style="padding:5px 0"><span class="badge ${s.status === 'Em aberto' ? 'Aberto' : s.status}">${s.status}</span><span class="num">${brl(s.total)} <span class="muted small">(${s.quantidade})</span></span></div>`).join('') : '<div class="empty">Sem despesas neste mês</div>'}</div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card"><h3>Despesas por categoria</h3>${r.porCategoria.map((c) => `<div class="cat"><span>${esc(c.categoria)}</span><div class="bar"><span style="width:${(c.total / tot) * 100}%"></span></div><span class="num r">${brl(c.total)}</span></div>`).join('') || '<div class="empty">Nada por aqui</div>'}</div>
+      <div class="card"><h3>Maiores despesas</h3>${r.maiores.map((e) => `<div class="row sp" style="padding:5px 0"><span>${esc(e.descricao)}</span><span class="num">${brl(e.valor)}</span></div>`).join('') || '<div class="empty">Nada por aqui</div>'}</div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card"><h3 class="${r.vencidas.length ? 'bad' : ''}">Contas vencidas (${r.vencidas.length})</h3>${lista(r.vencidas, 'Nenhuma conta vencida 🎉')}</div>
+      <div class="card"><h3>Próximas a vencer (15 dias)</h3>${lista(r.proximas, 'Nada vencendo nos próximos dias')}</div>
+    </div>`;
+}
+
+// ---------- Despesas ----------
+const expFields = () => [
+  { name: 'descricao', label: 'Descrição', required: true }, { name: 'valor', label: 'Valor (R$)', type: 'number', step: '0.01', min: 0, required: true },
+  { name: 'vencimento', label: 'Vencimento', type: 'date', required: true }, { name: 'categoria', label: 'Categoria', type: 'select', options: S.cats },
+  { name: 'pago', label: 'Já está paga', type: 'checkbox' }, { name: 'pagoEm', label: 'Data do pagamento (se paga)', type: 'date' }, { name: 'nota', label: 'Nota', type: 'textarea' },
+];
+async function despesas(v) {
+  S.cats = S.cats.length ? S.cats : await api('GET', '/categorias');
+  const f = S.filtros;
+  const qs = new URLSearchParams({ mes: S.mes, ...(f.q && { q: f.q }), ...(f.status && { status: f.status }), ...(f.categoria && { categoria: f.categoria }) });
+  const list = await api('GET', `/despesas?${qs}`);
+  const total = list.reduce((s, e) => s + e.valor, 0);
+  v.innerHTML = `${monthBar('Despesas', '<button class="btn primary" data-act="nova-desp">+ Nova despesa</button>')}
+    <div class="row filters" style="margin-bottom:12px"><input type="search" id="fq" placeholder="Buscar…" value="${esc(f.q)}" aria-label="Buscar">
+      <select id="fs" aria-label="Status"><option value="">Todos os status</option>${['Em aberto', 'Vencido', 'Pago'].map((s) => `<option ${f.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <select id="fc" aria-label="Categoria"><option value="">Todas as categorias</option>${S.cats.map((c) => `<option ${f.categoria === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <span class="muted small" style="margin-left:auto">${list.length} itens · <b class="num">${brl(total)}</b></span></div>
+    <div class="card tablewrap">${list.length ? `<table><thead><tr><th>Vencimento</th><th>Descrição</th><th>Categoria</th><th class="r">Valor</th><th>Status</th><th></th></tr></thead><tbody>
+    ${list.map((e) => `<tr><td class="num">${fdate(e.vencimento)}</td><td>${esc(e.descricao)}${e.origem !== 'manual' && e.origem !== 'migracao' ? ` <span class="badge" title="Origem">${esc(e.origem)}</span>` : ''}${e.conciliada ? ' <span class="badge ok" title="Conciliada com o banco">✓ banco</span>' : ''}</td>
+      <td>${esc(e.categoria)}</td><td class="r num">${brl(e.valor)}</td><td><span class="badge ${e.statusExibido === 'Em aberto' ? 'Aberto' : e.statusExibido}">${e.statusExibido}</span>${e.pagoEm ? `<div class="small muted">${fdate(e.pagoEm)}</div>` : ''}</td>
+      <td class="act">${e.status === 'Pago' ? `<button class="btn sm" data-act="reabrir" data-id="${e.id}">Reabrir</button>` : `<button class="btn sm" data-act="pagar" data-id="${e.id}">Dar baixa</button>`}
+        <button class="btn sm" data-act="edit-desp" data-id="${e.id}">Editar</button> <button class="btn sm danger" data-act="del-desp" data-id="${e.id}" aria-label="Excluir">✕</button></td></tr>`).join('')}
+    </tbody></table>` : '<div class="empty">Nenhuma despesa neste filtro.</div>'}</div>`;
+  S._list = Object.fromEntries(list.map((e) => [e.id, e]));
+  $('#fq').onchange = (e) => { S.filtros.q = e.target.value; loadView(); };
+  $('#fs').onchange = (e) => { S.filtros.status = e.target.value; loadView(); };
+  $('#fc').onchange = (e) => { S.filtros.categoria = e.target.value; loadView(); };
+}
+const salvarDesp = (id) => async (d) => {
+  const body = { ...d, valor: Number(d.valor), pagoEm: d.pagoEm || undefined };
+  await api(id ? 'PUT' : 'POST', id ? `/despesas/${id}` : '/despesas', body); toast('Despesa salva'); loadView();
+};
+
+// ---------- Receitas ----------
+async function receitas(v) {
+  const list = await api('GET', `/receitas?mes=${S.mes}`);
+  const total = list.reduce((s, e) => s + e.valor, 0);
+  v.innerHTML = `${monthBar('Receitas', '<button class="btn primary" data-act="nova-rec">+ Nova receita</button>')}
+    <p class="muted small">Transferências entre as contas do casal não entram aqui (são movimentação interna). Total do mês: <b class="num">${brl(total)}</b></p>
+    <div class="card tablewrap">${list.length ? `<table><thead><tr><th>Data</th><th>Descrição</th><th class="r">Valor</th><th></th></tr></thead><tbody>${list.map((e) => `<tr><td class="num">${fdate(e.data)}</td>
+      <td>${esc(e.descricao)}${e.origem === 'banco' ? ' <span class="badge ok">banco</span>' : ''}${e.conciliada && e.origem !== 'banco' ? ' <span class="badge ok">✓ banco</span>' : ''}</td><td class="r num ok">${brl(e.valor)}</td>
+      <td class="act"><button class="btn sm" data-act="edit-rec" data-id="${e.id}">Editar</button> <button class="btn sm danger" data-act="del-rec" data-id="${e.id}" aria-label="Excluir">✕</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nenhuma receita neste mês.</div>'}</div>`;
+  S._list = Object.fromEntries(list.map((e) => [e.id, e]));
+}
+const recFields = [{ name: 'descricao', label: 'Descrição', required: true }, { name: 'valor', label: 'Valor (R$)', type: 'number', step: '0.01', min: 0, required: true }, { name: 'data', label: 'Data', type: 'date', required: true }, { name: 'nota', label: 'Nota', type: 'textarea' }];
+
+// ---------- Dívidas ----------
+const debtFields = [{ name: 'credor', label: 'Credor', required: true }, { name: 'origem', label: 'Origem (contrato/produto)' },
+  { name: 'face', label: 'Valor de face (R$)', type: 'number', step: '0.01', min: 0, required: true }, { name: 'negociacao', label: 'Valor para negociação (R$)', type: 'number', step: '0.01', min: 0, required: true },
+  { name: 'vencimento', label: 'Vencimento (opcional)', type: 'date' }, { name: 'nota', label: 'Nota', type: 'textarea' }];
+async function dividas(v) {
+  const [list, plano] = await Promise.all([api('GET', '/dividas'), api('GET', '/dividas-plano')]);
+  S._list = Object.fromEntries(list.map((d) => [d.id, d]));
+  const t = plano.totais;
+  v.innerHTML = `<div class="top"><h1>Dívidas negativadas</h1><button class="btn primary" data-act="nova-div">+ Nova dívida</button></div>
+    <div class="grid g4"><div class="card kpi"><div class="label">Valor de face</div><div class="value num">${brl(t.face)}</div></div>
+      <div class="card kpi"><div class="label">Para negociação</div><div class="value num">${brl(t.negociacao)}</div></div>
+      <div class="card kpi"><div class="label">Desconto</div><div class="value num ok">${brl(t.desconto)}</div></div>
+      <div class="card kpi"><div class="label">Esforço mensal (÷${plano.janela})</div><div class="value num warn">${brl(t.esforcoMensal)}</div></div></div>
+    <div class="card" style="margin-top:14px"><h3>Plano de quitação em ${plano.janela} meses</h3><p class="muted small">Menor valor de negociação primeiro; as maiores ficam por último. O sistema só recomenda: nunca negocia nem paga.</p>
+    ${plano.itens.length ? `<div class="tablewrap"><table><thead><tr><th>#</th><th>Credor</th><th class="r">Face</th><th class="r">Negociação</th><th class="r">Desconto</th><th>Mês sugerido</th></tr></thead><tbody>${plano.itens.map((i) => `<tr><td>${i.ordem}</td><td>${esc(i.credor)}</td><td class="r num">${brl(i.face)}</td><td class="r num">${brl(i.negociacao)}</td><td class="r num">${i.descontoPct}%</td><td>${mlabel(i.mes)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Cadastre as dívidas para gerar o plano.</div>'}</div>
+    <div class="card tablewrap" style="margin-top:14px"><h3>Todas as dívidas</h3>${list.length ? `<table><thead><tr><th>Credor</th><th class="r">Face</th><th class="r">Negociação</th><th>Situação</th><th></th></tr></thead><tbody>${list.map((d) => `<tr><td>${esc(d.credor)}<div class="small muted">${esc(d.origem || '')} ${esc(d.nota || '')}</div></td><td class="r num">${brl(d.face)}</td><td class="r num">${brl(d.negociacao)}</td>
+      <td>${d.quitada ? `<span class="badge Pago">Quitada ${fdate(d.quitadaEm)}</span>` : '<span class="badge Aberto">Em aberto</span>'}</td>
+      <td class="act">${d.quitada ? `<button class="btn sm" data-act="reabrir-div" data-id="${d.id}">Reabrir</button>` : `<button class="btn sm" data-act="quitar" data-id="${d.id}">Quitar</button>`}
+      <button class="btn sm" data-act="edit-div" data-id="${d.id}">Editar</button> <button class="btn sm danger" data-act="del-div" data-id="${d.id}" aria-label="Excluir">✕</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nenhuma dívida cadastrada.</div>'}</div>`;
+}
+
+// ---------- Bancos (Pluggy) ----------
+const CLASSES = ['despesa', 'receita', 'interna', 'ignorada'];
+async function bancos(v) {
+  S.cats = S.cats.length ? S.cats : await api('GET', '/categorias');
+  const [b, txs, rec] = await Promise.all([api('GET', '/bancos'), api('GET', `/bancos/transacoes?${S.txFiltro === 'revisar' ? 'revisar=1' : 'limite=100'}`), api('GET', '/bancos/recorrencias')]);
+  S.revisar = b.revisar;
+  const nItens = b.conexoes.reduce((s, c) => s + c.itens.length, 0);
+  v.innerHTML = `<div class="top"><h1>Bancos conectados</h1><button class="btn primary" data-act="sync" ${nItens ? '' : 'disabled'}>↻ Sincronizar agora</button></div>
+    ${b.alertas.map((a) => `<div class="alert ${a.tipo === 'erro' ? 'bad' : ''}" style="margin-bottom:10px">${esc(a.mensagem)}</div>`).join('')}
+    <div class="card"><h3>Como conectar (grátis, Open Finance, somente leitura)</h3>
+      <ol class="small muted"><li>Cada titular cria conta em <b>meu.pluggy.ai</b> e conecta os próprios bancos (até 5), autorizando no app do banco.</li>
+      <li>No Dashboard da Pluggy, crie uma aplicação e copie o <b>Client ID</b> e o <b>Client Secret</b> (o segredo vale 180 dias). Ative o conector <b>MeuPluggy</b> na aplicação.</li>
+      <li>Aqui, cadastre o par de credenciais abaixo. Ele é validado, cifrado (AES-256-GCM) no servidor e <b>nunca volta ao navegador</b>.</li>
+      <li>Para cada banco conectado, adicione o <b>ID do item</b> (UUID). A sincronização roda sozinha a cada 24 h.</li></ol>
+      <button class="btn" data-act="nova-conn">+ Adicionar credenciais da Pluggy</button></div>
+    ${b.conexoes.map((c) => `<div class="card" style="margin-top:14px"><div class="row sp"><h3>${esc(c.nome)} <span class="small muted">credenciais cifradas</span></h3>
+      <span><button class="btn sm" data-act="novo-item" data-id="${c.id}">+ Banco (item)</button> <button class="btn sm danger" data-act="del-conn" data-id="${c.id}">Remover</button></span></div>
+      ${c.itens.length ? `<table><tbody>${c.itens.map((i) => `<tr><td>${esc(i.nome || i.banco || 'Item')}<div class="small muted">${esc(i.banco || '')} · ${esc(i.itemId.slice(0, 8))}…</div></td>
+        <td><span class="badge ${i.erro ? 'bad' : 'ok'}">${esc(i.erro ? 'erro' : i.status || '—')}</span></td><td class="small muted">${i.ultimaSync ? `sync ${new Date(i.ultimaSync).toLocaleString('pt-BR')}` : 'nunca sincronizado'}</td>
+        <td class="act"><button class="btn sm danger" data-act="del-item" data-id="${i.id}" aria-label="Remover banco">✕</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted small">Nenhum banco adicionado ainda.</p>'}</div>`).join('')}
+    ${b.contas.length ? `<div class="card tablewrap" style="margin-top:14px"><h3>Contas e saldos</h3><table><thead><tr><th>Banco</th><th>Conta</th><th>Tipo</th><th class="r">Saldo</th></tr></thead><tbody>${b.contas.map((a) => `<tr><td>${esc(a.banco || '')}</td><td>${esc(a.nome)}${a.final ? ` <span class="muted small">••${esc(a.final)}</span>` : ''}</td><td>${a.tipo === 'CREDIT' ? 'Cartão' : 'Conta'}</td><td class="r num">${brl(a.saldo)}</td></tr>`).join('')}</tbody></table>
+      ${b.produtos.length ? `<h3 style="margin-top:14px">Investimentos e empréstimos</h3><table><tbody>${b.produtos.map((p) => `<tr><td>${esc(p.nome)}</td><td>${esc(p.tipo)}</td><td class="r num">${brl(p.saldo)}</td></tr>`).join('')}</tbody></table>` : ''}</div>` : ''}
+    <div class="card tablewrap" style="margin-top:14px"><div class="row sp"><h3>Transações do banco</h3><span class="row">
+      <button class="btn sm" data-act="txf" data-v="revisar" aria-pressed="${S.txFiltro === 'revisar'}">Para revisar (${b.revisar})</button><button class="btn sm" data-act="txf" data-v="todas" aria-pressed="${S.txFiltro !== 'revisar'}">Últimas 100</button></span></div>
+      <p class="muted small">Corrija a classificação: o sistema aprende. “Interna” = transferência entre contas do casal (fora de receita e despesa).</p>
+      ${txs.length ? `<table><thead><tr><th>Data</th><th>Descrição</th><th class="r">Valor</th><th>Classe</th><th>Categoria</th><th></th></tr></thead><tbody>${txs.map((t) => `<tr data-tx="${t.id}"><td class="num">${fdate(t.data)}</td><td>${esc(t.descricao)}<div class="small muted">${esc(t.conta || '')}${t.conciliada ? ' · conciliada' : ''}</div></td>
+        <td class="r num ${t.tipo === 'CREDIT' ? 'ok' : ''}">${t.tipo === 'CREDIT' ? '+' : '−'}${brl(t.valor)}</td>
+        <td>${t.classe === 'cartao' ? '<span class="badge">cartão</span>' : `<select data-f="classe" aria-label="Classe">${CLASSES.filter((c) => (t.tipo === 'CREDIT' ? c !== 'despesa' : c !== 'receita')).map((c) => `<option ${c === t.classe ? 'selected' : ''}>${c}</option>`).join('')}</select>`}</td>
+        <td>${t.classe === 'despesa' ? `<select data-f="categoria" aria-label="Categoria">${[...new Set([t.categoria, ...S.cats])].filter(Boolean).map((c) => `<option ${c === t.categoria ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>` : '—'}</td>
+        <td class="act">${t.revisar ? `<button class="btn sm" data-act="tx-ok" data-id="${t.id}">Confirmar</button>` : ''}</td></tr>`).join('')}</tbody></table>` : `<div class="empty">${S.txFiltro === 'revisar' ? 'Nada para revisar 🎉' : 'Nenhuma transação ainda. Conecte um banco e sincronize.'}</div>`}</div>
+    ${rec.length ? `<div class="card" style="margin-top:14px"><h3>Recorrências detectadas</h3>${rec.slice(0, 12).map((r) => `<div class="row sp" style="padding:4px 0"><span>${esc(r.descricao)} <span class="muted small">${r.meses} meses</span></span><span class="num">${brl(r.valorMedio)}</span></div>`).join('')}</div>` : ''}
+    <p class="muted small" style="margin-top:14px">Leitura apenas: o sistema nunca inicia pagamentos. Compras no cartão não viram despesa; a <b>fatura</b> é a conta a pagar e o débito do pagamento dá baixa nela. Boleto avulso não registrado no banco continua manual.</p>`;
+}
+
+// ---------- Consultor ----------
+async function consultor(v) {
+  const [fin, div] = await Promise.all([api('GET', '/consultor/financeiro'), api('GET', '/consultor/dividas')]);
+  const hist = (arr, titulo) => arr.length ? arr.map((a) => `<details class="card" style="margin-top:10px"><summary><b>${titulo(a)}</b> <span class="small muted">· ${new Date(a.criadaEm.replace(' ', 'T') + 'Z').toLocaleString('pt-BR')} · ${a.fonte === 'ia' ? 'IA' : 'determinística'}</span></summary><div class="md">${md(a.texto)}</div></details>`).join('') : '<p class="muted small">Nenhuma análise salva ainda.</p>';
+  v.innerHTML = `<div class="top"><h1>Consultor financeiro</h1></div>
+    <p class="muted small">${S.user.iaConfigurada ? 'IA ativa: o consultor recebe apenas os números reais do mês (totais, categorias, vencidas, maiores despesas) e nunca executa pagamentos.' : 'IA não configurada (ANTHROPIC_API_KEY): você recebe uma análise determinística sobre os números reais.'}</p>
+    <div class="grid g2"><div class="card stack"><h3>Análise do mês</h3><label>Mês<input type="month" id="cmes" value="${S.mes}"></label><label>Pergunta (opcional)<textarea id="cperg" rows="2" maxlength="500" placeholder="Ex.: onde posso economizar este mês?"></textarea></label>
+      <button class="btn primary" data-act="analisar">Analisar</button></div>
+    <div class="card stack"><h3>Plano de dívidas</h3><label>Pergunta (opcional)<textarea id="dperg" rows="2" maxlength="500" placeholder="Ex.: por qual começo?"></textarea></label><button class="btn primary" data-act="analisar-div">Gerar plano de ação</button></div></div>
+    <div id="resultado"></div>
+    <h3 style="margin-top:20px">Histórico — finanças</h3>${hist(fin, (a) => mlabel(a.mes) + (a.pergunta ? ` — ${esc(a.pergunta)}` : ''))}
+    <h3 style="margin-top:20px">Histórico — dívidas</h3>${hist(div, (a) => a.pergunta ? esc(a.pergunta) : 'Plano de dívidas')}`;
+}
+
+// ---------- Conta ----------
+async function conta(v) {
+  const [eu, aud] = await Promise.all([api('GET', '/auth/eu'), api('GET', '/conta/auditoria')]);
+  v.innerHTML = `<div class="top"><h1>Conta e dados</h1></div><div class="grid g2">
+    <div class="card stack"><h3>Household (visão consolidada)</h3><div>${eu.membros.map((m) => `<div>${esc(m.nome)} <span class="muted small">${esc(m.email)}</span></div>`).join('')}</div>
+      <div class="small muted">Para o outro titular entrar no mesmo household, ele se cadastra com o código:</div><div class="card num" style="font-size:1.3rem;letter-spacing:.12em;text-align:center">${esc(eu.household.codigoConvite)}</div></div>
+    <div class="card stack"><h3>Exportar seus dados</h3><p class="small muted">Backup completo a qualquer momento (sem credenciais bancárias).</p>
+      <a class="btn" href="/api/conta/exportar">JSON completo</a>
+      <div class="row">${['despesas', 'receitas', 'dividas', 'transacoes'].map((t) => `<a class="btn sm" href="/api/conta/exportar?formato=csv&tabela=${t}">CSV ${t}</a>`).join('')}</div></div>
+    <div class="card stack"><h3>Importar planilha de despesas</h3><p class="small muted">Importação única (só com a tabela de despesas vazia; nunca sobrescreve). Arquivo <code>dados-cfo-2026.json</code>.</p>
+      <input type="file" id="imp" accept="application/json,.json"></div>
+    <div class="card stack"><h3>Excluir tudo (LGPD)</h3><p class="small muted">Remove definitivamente dados, conexões bancárias e usuários do household.</p><button class="btn danger" data-act="excluir">Excluir minha conta e dados…</button></div></div>
+    <div class="card tablewrap" style="margin-top:14px"><h3>Trilha de auditoria</h3><table><tbody>${aud.map((a) => `<tr><td class="small muted num">${new Date(a.em.replace(' ', 'T') + 'Z').toLocaleString('pt-BR')}</td><td>${esc(a.acao)}</td><td class="small muted">${esc(a.detalhe || '')}</td></tr>`).join('')}</tbody></table></div>`;
+  $('#imp').onchange = guard(async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const json = JSON.parse(await f.text());
+    try { const r = await api('POST', '/importar/despesas', json); toast(`${r.imported} lançamentos importados` + (r.warnings.length ? ` (${r.warnings.length} avisos de datas corrigidas)` : '')); }
+    catch (err) { toast(err.message, true); }
+  });
+}
+
+// ---------- Auth ----------
+function renderAuth(app) {
+  let modo = 'login';
+  const draw = () => {
+    app.innerHTML = `<div class="auth"><div class="card"><div class="brand" style="padding:0 0 6px"><i><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l5-6 4 4 7-9"/></svg></i>CFO Pessoal</div>
+      <p class="muted" style="margin:0">Entradas, saídas e contas a pagar do casal, com seus bancos via Open Finance.</p>
+      <div class="tabs"><button class="btn" data-m="login" aria-pressed="${modo === 'login'}">Entrar</button><button class="btn" data-m="registro" aria-pressed="${modo === 'registro'}">Criar conta</button></div>
+      <form class="form" id="af">${modo === 'registro' ? '<label>Seu nome<input name="nome" required autocomplete="name"></label>' : ''}
+        <label>E-mail<input name="email" type="email" required autocomplete="email"></label>
+        <label>Senha${modo === 'registro' ? ' (mín. 10 caracteres)' : ''}<input name="senha" type="password" required minlength="${modo === 'registro' ? 10 : 1}" autocomplete="${modo === 'registro' ? 'new-password' : 'current-password'}"></label>
+        ${modo === 'registro' ? '<label>Código de convite (se o outro titular já criou a conta)<input name="convite" autocomplete="off"></label>' : ''}
+        <button class="btn primary">${modo === 'login' ? 'Entrar' : 'Criar conta'}</button></form></div></div>`;
+    app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { modo = b.dataset.m; draw(); }));
+    $('#af').onsubmit = guard(async (e) => {
+      e.preventDefault();
+      const d = Object.fromEntries(new FormData(e.target));
+      S.user = await api('POST', `/auth/${modo}`, d);
+      S.user = await api('GET', '/auth/eu');
+      S.cats = await api('GET', '/categorias');
+      render();
+    });
+  };
+  draw();
+}
+
+// ---------- ações ----------
+const A = {
+  nav: (el) => { S.view = el.dataset.v; render(); },
+  logout: async () => { await api('POST', '/auth/logout'); S.user = null; render(); },
+  mes: (el) => { S.mes = shift(S.mes, Number(el.dataset.n)); loadView(); },
+  'nova-desp': () => formModal({ title: 'Nova despesa', fields: expFields(), values: { vencimento: hoje(), categoria: 'Custo Variável' }, onSave: salvarDesp(null) }),
+  'edit-desp': (el) => { const e = S._list[el.dataset.id]; formModal({ title: 'Editar despesa', fields: expFields(), values: { ...e, pago: e.status === 'Pago' }, onSave: salvarDesp(e.id) }); },
+  'del-desp': async (el) => { if (confirm('Excluir esta despesa?')) { await api('DELETE', `/despesas/${el.dataset.id}`); loadView(); } },
+  pagar: async (el) => { await api('POST', `/despesas/${el.dataset.id}/pagar`, {}); toast('Baixa registrada'); loadView(); },
+  reabrir: async (el) => { await api('POST', `/despesas/${el.dataset.id}/reabrir`, {}); loadView(); },
+  'nova-rec': () => formModal({ title: 'Nova receita', fields: recFields, values: { data: hoje() }, onSave: async (d) => { await api('POST', '/receitas', { ...d, valor: Number(d.valor) }); loadView(); } }),
+  'edit-rec': (el) => { const e = S._list[el.dataset.id]; formModal({ title: 'Editar receita', fields: recFields, values: e, onSave: async (d) => { await api('PUT', `/receitas/${e.id}`, { ...d, valor: Number(d.valor) }); loadView(); } }); },
+  'del-rec': async (el) => { if (confirm('Excluir esta receita?')) { await api('DELETE', `/receitas/${el.dataset.id}`); loadView(); } },
+  'nova-div': () => formModal({ title: 'Nova dívida', fields: debtFields, onSave: async (d) => { await api('POST', '/dividas', { ...d, face: Number(d.face), negociacao: Number(d.negociacao), vencimento: d.vencimento || undefined }); loadView(); } }),
+  'edit-div': (el) => { const d0 = S._list[el.dataset.id]; formModal({ title: 'Editar dívida', fields: debtFields, values: d0, onSave: async (d) => { await api('PUT', `/dividas/${d0.id}`, { ...d, face: Number(d.face), negociacao: Number(d.negociacao), vencimento: d.vencimento || undefined }); loadView(); } }); },
+  'del-div': async (el) => { if (confirm('Excluir esta dívida?')) { await api('DELETE', `/dividas/${el.dataset.id}`); loadView(); } },
+  quitar: async (el) => { await api('POST', `/dividas/${el.dataset.id}/quitar`, {}); loadView(); },
+  'reabrir-div': async (el) => { await api('POST', `/dividas/${el.dataset.id}/reabrir`, {}); loadView(); },
+  'nova-conn': () => formModal({ title: 'Credenciais da Pluggy', submit: 'Validar e salvar', fields: [
+    { name: 'nome', label: 'Titular (ex.: Gustavo)', required: true }, { name: 'clientId', label: 'Client ID', required: true, autocomplete: 'off' },
+    { name: 'clientSecret', label: 'Client Secret', type: 'password', required: true, autocomplete: 'off', hint: 'Fica cifrado no servidor. Nunca cole este segredo em chat ou e-mail.' }],
+    onSave: async (d) => { await api('POST', '/bancos/conexoes', d); toast('Credenciais validadas e salvas'); loadView(); } }),
+  'novo-item': (el) => formModal({ title: 'Adicionar banco (item da Pluggy)', fields: [{ name: 'nome', label: 'Apelido (ex.: Nubank Gustavo)' }, { name: 'itemId', label: 'ID do item (UUID)', required: true, autocomplete: 'off' }],
+    onSave: async (d) => { const r = await api('POST', `/bancos/conexoes/${el.dataset.id}/itens`, d); toast(`Banco ${r.banco || ''} adicionado. Sincronizando…`); await api('POST', '/bancos/sincronizar', { itemId: r.id }); loadView(); } }),
+  'del-conn': async (el) => { if (confirm('Remover estas credenciais e todos os bancos/transações importados desta conexão? Despesas e receitas já lançadas permanecem.')) { await api('DELETE', `/bancos/conexoes/${el.dataset.id}`); loadView(); } },
+  'del-item': async (el) => { if (confirm('Remover este banco e suas transações importadas?')) { await api('DELETE', `/bancos/itens/${el.dataset.id}`); loadView(); } },
+  sync: async (el) => {
+    el.disabled = true; el.textContent = 'Sincronizando…';
+    try {
+      const r = await api('POST', '/bancos/sincronizar', {});
+      const novas = r.itens.reduce((s, i) => s + i.novas, 0), erros = r.itens.filter((i) => i.erro);
+      toast(`${novas} nova(s) transação(ões); ${r.transferenciasInternas} transferência(s) interna(s)`); erros.forEach((e) => toast(e.erro, true));
+    } finally { loadView(); }
+  },
+  txf: (el) => { S.txFiltro = el.dataset.v; loadView(); },
+  'tx-ok': async (el) => { const row = el.closest('tr'); await api('PUT', `/bancos/transacoes/${el.dataset.id}`, { classe: $('[data-f=classe]', row)?.value }); loadView(); },
+  analisar: async (el) => { el.disabled = true; try { const r = await api('POST', '/consultor/financeiro', { mes: $('#cmes').value, pergunta: $('#cperg').value }); $('#resultado').innerHTML = `<div class="card md" style="margin-top:14px">${md(r.texto)}</div>`; } finally { el.disabled = false; } },
+  'analisar-div': async (el) => { el.disabled = true; try { const r = await api('POST', '/consultor/dividas', { pergunta: $('#dperg').value }); $('#resultado').innerHTML = `<div class="card md" style="margin-top:14px">${md(r.texto)}</div>`; } finally { el.disabled = false; } },
+  excluir: () => formModal({ title: 'Excluir conta e dados', submit: 'Excluir definitivamente', fields: [{ name: 'senha', label: 'Sua senha', type: 'password', required: true, autocomplete: 'current-password' }, { name: 'confirmacao', label: 'Digite EXCLUIR para confirmar', required: true, autocomplete: 'off' }],
+    onSave: async (d) => { await api('POST', '/conta/excluir', d); S.user = null; render(); toast('Conta excluída'); } }),
+};
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (el && A[el.dataset.act]) guard(A[el.dataset.act])(el);
+});
+// Mudança de classe/categoria de uma transação bancária: reclassifica e aprende.
+document.addEventListener('change', guard(async (e) => {
+  const sel = e.target.closest('tr[data-tx] select[data-f]');
+  if (!sel) return;
+  await api('PUT', `/bancos/transacoes/${sel.closest('tr').dataset.tx}`, { [sel.dataset.f]: sel.value });
+  toast('Classificação atualizada — o sistema aprendeu a regra'); loadView();
+}));
+
+(async () => {
+  try { const s = await api('GET', '/auth/sessao'); S.user = s.autenticado ? s : null; if (S.user) S.cats = await api('GET', '/categorias'); } catch { S.user = null; }
+  render();
+})();

@@ -1,0 +1,176 @@
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { startFakePluggy, startApp, Client } from './helpers.js';
+import { today, addDays } from '../server/util.js';
+
+const HAS = fs.existsSync(new URL('../data/dados-cfo-2026.json', import.meta.url)); // dados reais ficam fora do git
+let fake, app, C;
+const SENHA = 'senha-segura-123';
+const ITEM1 = '11111111-1111-4111-8111-111111111111';
+const ITEM2 = '22222222-2222-4222-8222-222222222222';
+const T = today();
+
+before(async () => {
+  fake = await startFakePluggy();
+  app = await startApp(fake);
+  C = new Client(app.base);
+  await C.post('/api/auth/registro', { nome: 'Gustavo', email: 'g@x.com', senha: SENHA });
+  if (HAS) await C.post('/api/importar/despesas', JSON.parse(fs.readFileSync(new URL('../data/dados-cfo-2026.json', import.meta.url))));
+  await C.post('/api/receitas', { descricao: 'Salario Gu', valor: 5000, data: '2026-06-05' });
+
+  fake.state.items[ITEM1] = { id: ITEM1, status: 'UPDATED', connector: { name: 'Banco A' }, consent: { expiresAt: addDays(T, 10) + 'T00:00:00Z' } };
+  fake.state.items[ITEM2] = { id: ITEM2, status: 'UPDATED', connector: { name: 'Banco B (Jessica)' } };
+  fake.state.accounts[ITEM1] = [
+    { id: 'acc-a', type: 'BANK', subtype: 'CHECKING_ACCOUNT', name: 'Conta Corrente A', balance: 1500.5, number: '12345-6' },
+    { id: 'card-a', type: 'CREDIT', subtype: 'CREDIT_CARD', name: 'Cartão Roxo', balance: 750 },
+  ];
+  fake.state.accounts[ITEM2] = [{ id: 'acc-b', type: 'BANK', subtype: 'CHECKING_ACCOUNT', name: 'Conta Jessica', balance: 300 }];
+  const tx = (id, date, amount, description, type, category) => ({ id, date: date + 'T12:00:00Z', amount, description, type, category, status: 'POSTED' });
+  fake.state.transactions['acc-a'] = [
+    tx('t1', '2026-05-30', -599.89, 'Boleto Condominio Edificio', 'DEBIT', 'Housing'),   // casa com CONDOMINIO jun (já pago, sem duplicar)
+    tx('t2', '2026-04-11', -216.39, 'Pagamento Faculdade', 'DEBIT', 'Education'),       // dá baixa em FACULDADE abr (em aberto)
+    tx('t3', '2026-12-01', -25, 'PADARIA XYZ', 'DEBIT', 'Groceries'),                   // vira despesa nova do banco
+    tx('t4', '2026-12-05', 5000, 'SALARIO EMPRESA LTDA', 'CREDIT', 'Salary'),           // vira receita
+    tx('t5', '2026-12-06', -1000, 'PIX ENVIADO JESSICA', 'DEBIT', 'Transfers'),         // par de transferência interna
+    tx('t6', '2026-06-05', 5000, 'Salario Gu', 'CREDIT', 'Salary'),                     // casa com receita manual (sem duplicar)
+  ];
+  for (const m of ['2026-08', '2026-09', '2026-10']) fake.state.transactions['acc-a'].push(tx(`net${m}`, m + '-10', -55.9, 'NETFLIX.COM 123', 'DEBIT'));
+  fake.state.transactions['acc-b'] = [tx('t7', '2026-12-06', 1000, 'PIX RECEBIDO GUSTAVO', 'CREDIT', 'Transfers')];
+  fake.state.transactions['card-a'] = [tx('c1', '2026-12-02', 300, 'LOJA CARTAO', 'DEBIT', 'Shopping'), tx('c2', '2026-12-03', 450, 'MERCADO CARTAO', 'DEBIT', 'Groceries')];
+  fake.state.bills['card-a'] = [{ id: 'bill-1', dueDate: addDays(T, -2) + 'T00:00:00Z', totalAmount: 750 }];
+  fake.state.investments[ITEM1] = [{ id: 'inv1', name: 'CDB 110%', balance: 10000 }];
+});
+after(() => { app.close(); fake.close(); });
+
+const count = (sql, ...a) => app.db.prepare(sql).get(...a).n;
+let connId;
+
+test('credenciais: valida na Pluggy, guarda cifrado e nunca devolve o segredo', async () => {
+  let r = await C.post('/api/bancos/conexoes', { nome: 'Gustavo', clientId: 'cid-test', clientSecret: 'errado' });
+  assert.equal(r.status, 400);
+  assert.ok(!JSON.stringify(r.body).includes('errado'));
+  assert.equal(count('SELECT COUNT(*) n FROM pluggy_connections'), 0);
+
+  r = await C.post('/api/bancos/conexoes', { nome: 'Gustavo', clientId: 'cid-test', clientSecret: 'secret-test' });
+  assert.equal(r.status, 201);
+  connId = r.body.id;
+  const raw = JSON.stringify(app.db.prepare('SELECT * FROM pluggy_connections').all());
+  assert.ok(!raw.includes('secret-test') && !raw.includes('cid-test'), 'segredo em texto puro no banco!');
+  const page = JSON.stringify((await C.get('/api/bancos')).body);
+  assert.ok(!page.includes('secret-test') && !page.includes('cid-test'));
+
+  assert.equal((await C.post(`/api/bancos/conexoes/${connId}/itens`, { itemId: 'nao-uuid' })).status, 400);
+  assert.equal((await C.post(`/api/bancos/conexoes/${connId}/itens`, { itemId: '99999999-9999-4999-8999-999999999999' })).status, 400);
+  assert.equal((await C.post(`/api/bancos/conexoes/${connId}/itens`, { itemId: ITEM1, nome: 'Banco A' })).status, 201);
+  assert.equal((await C.post(`/api/bancos/conexoes/${connId}/itens`, { itemId: ITEM1 })).status, 400); // duplicado
+  assert.equal((await C.post(`/api/bancos/conexoes/${connId}/itens`, { itemId: ITEM2, nome: 'Banco B' })).status, 201);
+});
+
+test('sincronização: dedup, conciliação com a planilha, transferência interna, cartão e fatura', { skip: !HAS && 'sem dados de migração' }, async () => {
+  const antesDesp = count('SELECT COUNT(*) n FROM expenses');
+  const out = (await C.post('/api/bancos/sincronizar')).body;
+  assert.ok(out.itens.every((i) => !i.erro), JSON.stringify(out));
+  assert.equal(count('SELECT COUNT(*) n FROM bank_transactions'), 12);
+  assert.equal(out.transferenciasInternas, 1);
+
+  // t1: ligou à despesa já paga da planilha, sem criar duplicada
+  const cond = app.db.prepare("SELECT * FROM expenses WHERE descricao='CONDOMINIO' AND vencimento='2026-06-10'").get();
+  assert.ok(cond.bank_tx_id); assert.equal(cond.status, 'Pago'); assert.equal(cond.origem, 'migracao');
+  // t2: baixa automática da FACULDADE de abril (estava em aberto)
+  const fac = app.db.prepare("SELECT * FROM expenses WHERE descricao='FACULDADE' AND vencimento='2026-04-10'").get();
+  assert.equal(fac.status, 'Pago'); assert.equal(fac.pago_em, '2026-04-11'); assert.equal(fac.baixa_auto, 1);
+  // a de maio continua em aberto
+  assert.equal(app.db.prepare("SELECT status FROM expenses WHERE descricao='FACULDADE' AND vencimento='2026-05-10'").get().status, 'Em aberto');
+  // t3 e t4: lançamentos novos do banco
+  assert.equal(count("SELECT COUNT(*) n FROM expenses WHERE descricao='PADARIA XYZ' AND origem='banco' AND categoria='Custo Diário'"), 1);
+  assert.equal(count("SELECT COUNT(*) n FROM incomes WHERE descricao LIKE 'SALARIO EMPRESA%' AND origem='banco'"), 1);
+  // t6: receita manual conciliada, sem duplicar
+  assert.equal(count("SELECT COUNT(*) n FROM incomes WHERE data='2026-06-05'"), 1);
+  assert.ok(app.db.prepare("SELECT bank_tx_id FROM incomes WHERE data='2026-06-05'").get().bank_tx_id);
+  // t5+t7: transferência entre contas do casal NÃO é despesa nem receita
+  assert.equal(count("SELECT COUNT(*) n FROM bank_transactions WHERE classe='interna'"), 2);
+  assert.equal(count("SELECT COUNT(*) n FROM expenses WHERE descricao LIKE 'PIX ENVIADO%'"), 0);
+  assert.equal(count("SELECT COUNT(*) n FROM incomes WHERE descricao LIKE 'PIX RECEBIDO%'"), 0);
+  // compras no cartão não viram despesa (a fatura é a conta a pagar)
+  assert.equal(count("SELECT COUNT(*) n FROM expenses WHERE descricao LIKE '%CARTAO'"), 0);
+  const fatura = app.db.prepare("SELECT * FROM expenses WHERE external_key='bill:bill-1'").get();
+  assert.equal(fatura.valor_cents, 75000); assert.equal(fatura.status, 'Em aberto'); assert.equal(fatura.vencimento, addDays(T, -2));
+  // saldos e produtos
+  const b = (await C.get('/api/bancos')).body;
+  assert.equal(b.contas.find((c) => c.nome === 'Conta Corrente A').saldo, 1500.5);
+  assert.equal(b.produtos[0].saldo, 10000);
+  assert.ok(b.alertas.some((a) => a.tipo === 'consentimento'));
+  assert.equal(b.conexoes[0].itens[0].banco, 'Banco A');
+
+  // novos lançamentos: despesas = antes + padaria + fatura (nada de duplicata)
+  assert.equal(count('SELECT COUNT(*) n FROM expenses'), antesDesp + 5); // padaria + fatura + 3 assinaturas
+});
+
+test('sincronizar de novo é idempotente; pagamento da fatura dá baixa; paginação', { skip: !HAS && 'sem dados de migração' }, async () => {
+  const snapshot = () => [count('SELECT COUNT(*) n FROM expenses'), count('SELECT COUNT(*) n FROM incomes'), count('SELECT COUNT(*) n FROM bank_transactions')];
+  const antes = snapshot();
+  await C.post('/api/bancos/sincronizar');
+  assert.deepEqual(snapshot(), antes);
+
+  // pagamento da fatura sai da conta corrente
+  fake.state.transactions['acc-a'].push({ id: 't8', date: addDays(T, -1) + 'T10:00:00Z', amount: -750, description: 'PAGAMENTO FATURA CARTAO ROXO', type: 'DEBIT', category: 'Credit card payment', status: 'POSTED' });
+  // muitas transações para forçar paginação (pageSize=500)
+  for (let i = 0; i < 520; i++) fake.state.transactions['acc-b'].push({ id: `bulk${i}`, date: '2026-11-15T00:00:00Z', amount: -(i + 1) / 100, description: `COMPRA ${i} LOJA${i}`, type: 'DEBIT', status: 'POSTED' });
+  await C.post('/api/bancos/sincronizar');
+  const fatura = app.db.prepare("SELECT * FROM expenses WHERE external_key='bill:bill-1'").get();
+  assert.equal(fatura.status, 'Pago'); assert.equal(fatura.baixa_auto, 1);
+  assert.equal(count("SELECT COUNT(*) n FROM expenses WHERE descricao LIKE 'PAGAMENTO FATURA%'"), 0, 'não duplicou a fatura');
+  assert.equal(count("SELECT COUNT(*) n FROM bank_transactions WHERE pluggy_id LIKE 'bulk%'"), 520);
+  await C.post('/api/bancos/sincronizar');
+  assert.equal(count("SELECT COUNT(*) n FROM bank_transactions WHERE pluggy_id LIKE 'bulk%'"), 520);
+});
+
+test('correção do usuário: reclassifica, desfaz lançamento e aprende a regra', { skip: !HAS && 'sem dados de migração' }, async () => {
+  const tx = (await C.get('/api/bancos/transacoes?q=PADARIA')).body[0];
+  assert.equal(tx.classe, 'despesa');
+  const r = await C.put(`/api/bancos/transacoes/${tx.id}`, { classe: 'interna' });
+  assert.equal(r.body.classe, 'interna');
+  assert.equal(count("SELECT COUNT(*) n FROM expenses WHERE descricao='PADARIA XYZ'"), 0, 'despesa automática removida');
+  // nova transação igual vem classificada pela regra aprendida
+  fake.state.transactions['acc-a'].push({ id: 't9', date: addDays(T, -1) + 'T10:00:00Z', amount: -30, description: 'PADARIA XYZ', type: 'DEBIT', status: 'POSTED' });
+  await C.post('/api/bancos/sincronizar');
+  assert.equal(app.db.prepare("SELECT classe FROM bank_transactions WHERE pluggy_id='t9'").get().classe, 'interna');
+  assert.equal(count("SELECT COUNT(*) n FROM expenses WHERE descricao='PADARIA XYZ'"), 0);
+  // categoria também é aprendida
+  const lanc = (await C.get('/api/bancos/transacoes?q=LOJA CARTAO')).body;
+  assert.ok(lanc[0]); // transação de cartão visível
+  assert.equal((await C.put(`/api/bancos/transacoes/${tx.id}`, { classe: 'receita' })).status, 400); // débito não vira receita
+  assert.equal((await C.put('/api/bancos/transacoes/999999', { classe: 'interna' })).status, 404);
+});
+
+test('erro de consentimento e credencial expirada ficam visíveis; isolamento entre households', { skip: !HAS && 'sem dados de migração' }, async () => {
+  fake.state.items[ITEM2].status = 'LOGIN_ERROR';
+  const o = (await C.post('/api/bancos/sincronizar')).body;
+  assert.match(o.itens.find((i) => i.erro).erro, /nova autorização/);
+  const b = (await C.get('/api/bancos')).body;
+  assert.ok(b.alertas.some((a) => a.tipo === 'erro'));
+  fake.state.items[ITEM2].status = 'UPDATED';
+
+  // outro household não vê nada e não consegue sincronizar itens alheios
+  const O = new Client(app.base);
+  await O.post('/api/auth/registro', { nome: 'O', email: 'o@x.com', senha: SENHA });
+  assert.equal((await O.get('/api/bancos')).body.contas.length, 0);
+  assert.equal((await O.get('/api/bancos/transacoes')).body.length, 0);
+  assert.equal((await O.del(`/api/bancos/conexoes/${connId}`)).status, 404);
+  assert.equal((await O.post(`/api/bancos/conexoes/${connId}/itens`, { itemId: ITEM1 })).status, 404);
+
+  // chave de API expirada na Pluggy: renova sozinho e segue
+  fake.state.apiKey = 'KEY-2';
+  const authAntes = fake.state.authCalls;
+  const o2 = (await C.post('/api/bancos/sincronizar')).body;
+  assert.ok(o2.itens.every((i) => !i.erro), JSON.stringify(o2));
+  assert.ok(fake.state.authCalls > authAntes);
+});
+
+test('recorrências e remoção de conexão', { skip: !HAS && 'sem dados de migração' }, async () => {
+  const rec = (await C.get('/api/bancos/recorrencias')).body;
+  assert.ok(rec.some((r) => /NETFLIX/.test(r.descricao) && r.meses === 3 && r.valorMedio === 55.9));
+  assert.equal((await C.del(`/api/bancos/conexoes/${connId}`)).status, 200);
+  assert.equal(count('SELECT COUNT(*) n FROM bank_accounts'), 0);
+});
