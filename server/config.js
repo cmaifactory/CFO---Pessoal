@@ -27,6 +27,7 @@ export function loadConfig(env = process.env) {
     databaseUrl: env.DATABASE_URL || '',
     pgliteDir: env.DATABASE_URL ? '' : (env.PGLITE_DIR === 'memory' ? '' : (env.PGLITE_DIR || path.join(dataDir, 'pgdata'))),
     key: crypto.createHash('sha256').update(secretText).digest(),
+    pluggyConnectUrl: env.PLUGGY_CONNECT_URL || 'https://cdn.pluggy.ai/pluggy-connect/v2.8.0/pluggy-connect.js',
     pluggyBase: (env.PLUGGY_BASE_URL || 'https://api.pluggy.ai').replace(/\/$/, ''),
     anthropicKey: env.ANTHROPIC_API_KEY || '',
     anthropicModel: env.ANTHROPIC_MODEL || 'claude-sonnet-5-5',

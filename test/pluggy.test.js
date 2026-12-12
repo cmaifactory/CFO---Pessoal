@@ -174,3 +174,13 @@ test('recorrências e remoção de conexão', { skip: !HAS && 'sem dados de migr
   assert.equal((await C.del(`/api/bancos/conexoes/${connId}`)).status, 200);
   assert.equal(await count('SELECT COUNT(*) n FROM bank_accounts'), 0);
 });
+
+test('Pluggy Connect: token curto sem expor credenciais', async () => {
+  const lista = await C.get('/api/bancos');
+  const conn = lista.body.conexoes[0] || (await C.post('/api/bancos/conexoes', { nome: 'Gustavo', clientId: fake.state.clientId, clientSecret: fake.state.clientSecret })).body;
+  const r = await C.post(`/api/bancos/conexoes/${conn.id}/connect-token`, {});
+  assert.equal(r.status, 200);
+  assert.equal(r.body.accessToken, 'connect-token-xyz');
+  assert.match(r.body.connectUrl, /^https:\/\/cdn\.pluggy\.ai\//);
+  assert.ok(!JSON.stringify(r.body).includes(fake.state.clientSecret));
+});

@@ -44,6 +44,15 @@ export function createPluggyClient({ baseUrl, clientId, clientSecret, fetchImpl 
     return body;
   }
 
+  async function post(path, payload, retried = false) {
+    if (!apiKey || Date.now() > expiresAt) await authenticate();
+    const res = await fetchImpl(baseUrl + path, { method: 'POST', headers: { 'X-API-KEY': apiKey, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(payload || {}) });
+    if ((res.status === 401 || res.status === 403) && !retried) { apiKey = null; return post(path, payload, true); }
+    const body = await parse(res);
+    if (!res.ok) throw new PluggyError(res.status, body.message || `Erro da Pluggy (HTTP ${res.status}) em ${path}`);
+    return body;
+  }
+
   async function getAll(path, params = {}) {
     const out = [];
     let page = 1, totalPages = 1;
@@ -59,6 +68,7 @@ export function createPluggyClient({ baseUrl, clientId, clientSecret, fetchImpl 
   return {
     authenticate,
     ping: authenticate,
+    connectToken: () => post('/connect_token', {}).then((b) => b.accessToken),
     item: (id) => get(`/items/${encodeURIComponent(id)}`),
     consents: (itemId) => get('/consents', { itemId }).catch(() => ({ results: [] })),
     accounts: (itemId) => get('/accounts', { itemId }).then((b) => b.results || []),

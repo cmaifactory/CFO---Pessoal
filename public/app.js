@@ -268,7 +268,7 @@ async function bancos(v) {
       <li>Para cada banco conectado, adicione o <b>ID do item</b> (UUID). A sincronização roda sozinha a cada 24 h.</li></ol>
       <button class="btn" data-act="nova-conn">+ Adicionar credenciais da Pluggy</button></div>
     ${b.conexoes.map((c) => `<div class="card" style="margin-top:14px"><div class="row sp"><h3>${esc(c.nome)} <span class="small muted">credenciais cifradas</span></h3>
-      <span><button class="btn sm" data-act="novo-item" data-id="${c.id}">+ Banco (item)</button> <button class="btn sm danger" data-act="del-conn" data-id="${c.id}">Remover</button></span></div>
+      <span><button class="btn sm" data-act="connect" data-id="${c.id}">Conectar via Pluggy</button> <button class="btn sm" data-act="novo-item" data-id="${c.id}">+ Banco (ID manual)</button> <button class="btn sm danger" data-act="del-conn" data-id="${c.id}">Remover</button></span></div>
       ${c.itens.length ? `<table><tbody>${c.itens.map((i) => `<tr><td>${esc(i.nome || i.banco || 'Item')}<div class="small muted">${esc(i.banco || '')} · ${esc(i.itemId.slice(0, 8))}…</div></td>
         <td><span class="badge ${i.erro ? 'bad' : 'ok'}">${esc(i.erro ? 'erro' : i.status || '—')}</span></td><td class="small muted">${i.ultimaSync ? `sync ${new Date(i.ultimaSync).toLocaleString('pt-BR')}` : 'nunca sincronizado'}</td>
         <td class="act"><button class="btn sm danger" data-act="del-item" data-id="${i.id}" aria-label="Remover banco">✕</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted small">Nenhum banco adicionado ainda.</p>'}</div>`).join('')}
@@ -368,6 +368,15 @@ const A = {
     { name: 'nome', label: 'Titular (ex.: Gustavo)', required: true }, { name: 'clientId', label: 'Client ID', required: true, autocomplete: 'off' },
     { name: 'clientSecret', label: 'Client Secret', type: 'password', required: true, autocomplete: 'off', hint: 'Fica cifrado no servidor. Nunca cole este segredo em chat ou e-mail.' }],
     onSave: async (d) => { await api('POST', '/bancos/conexoes', d); toast('Credenciais validadas e salvas'); loadView(); } }),
+  connect: async (el) => {
+    const r = await api('POST', `/bancos/conexoes/${el.dataset.id}/connect-token`, {});
+    if (!window.PluggyConnect) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = r.connectUrl; s.onload = ok; s.onerror = () => no(new Error('Não foi possível carregar o Pluggy Connect')); document.head.appendChild(s); });
+    new window.PluggyConnect({
+      connectToken: r.accessToken,
+      onSuccess: async ({ item }) => { try { const n = await api('POST', `/bancos/conexoes/${el.dataset.id}/itens`, { itemId: item.id, nome: item.connector?.name || '' }); toast(`Conectado: ${n.banco || 'banco'}. Sincronizando…`); await runSync(n.id); } catch (e) { toast(e.message, true); loadView(); } },
+      onError: (e) => toast(`Pluggy Connect: ${e?.message || 'erro'}`, true),
+    }).init();
+  },
   'novo-item': (el) => formModal({ title: 'Adicionar banco (item da Pluggy)', fields: [{ name: 'nome', label: 'Apelido (ex.: Nubank Gustavo)' }, { name: 'itemId', label: 'ID do item (UUID)', required: true, autocomplete: 'off' }],
     onSave: async (d) => { const r = await api('POST', `/bancos/conexoes/${el.dataset.id}/itens`, d); toast(`Banco ${r.banco || ''} adicionado. Sincronizando…`); await runSync(r.id); } }),
   'del-conn': async (el) => { if (confirm('Remover estas credenciais e todos os bancos/transações importados desta conexão? Despesas e receitas já lançadas permanecem.')) { await api('DELETE', `/bancos/conexoes/${el.dataset.id}`); loadView(); } },

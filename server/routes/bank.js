@@ -82,6 +82,15 @@ export default function bankRoutes(ctx) {
     res.json({ ok: true });
   });
 
+// Token curto para abrir o widget Pluggy Connect no navegador (não expõe Client ID/Secret).
+  r.post('/conexoes/:id/connect-token', async (req, res) => {
+    const conn = await db.get('SELECT * FROM pluggy_connections WHERE id = ? AND household_id = ?', idParam(req), hid(req));
+    if (!conn) throw new HttpError(404, 'Conexão não encontrada');
+    let accessToken;
+    try { accessToken = await syncer.clientFor(conn).connectToken(); } catch (e) { throw bad(`Não foi possível iniciar o Pluggy Connect: ${e.message}`); }
+    res.json({ accessToken, connectUrl: config.pluggyConnectUrl });
+  });
+
   // Cada banco conectado no Meu Pluggy vira um "item" (guarde o ID).
   r.post('/conexoes/:id/itens', async (req, res) => {
     const id = idParam(req);

@@ -29,6 +29,7 @@ export function startFakePluggy() {
         return send(200, { apiKey: state.apiKey });
       }
       if (req.headers['x-api-key'] !== state.apiKey) return send(403, { message: 'Missing or invalid API key' });
+      if (url.pathname === '/connect_token' && req.method === 'POST') return send(200, { accessToken: 'connect-token-xyz' });
       const q = url.searchParams;
       const m = url.pathname.match(/^\/items\/([^/]+)$/);
       if (m) return state.items[m[1]] ? send(200, state.items[m[1]]) : send(404, { message: 'Item not found' });
