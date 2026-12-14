@@ -66,34 +66,23 @@ export function createPluggyClient({ baseUrl, clientId, clientSecret, fetchImpl 
   }
 
   // GET /transactions foi descontinuado pela Pluggy: usa /v2/transactions com paginação por cursor.
-  // Sem acesso à documentação, o formato é lido de forma tolerante: o próximo cursor pode vir em
-  // next/nextCursor/cursor/pagination.*/links.next (token ou URL) e o nome do parâmetro é descoberto
-  // pela própria resposta de erro da Pluggy ("... is not accepted by this endpoint").
-  const CURSOR_PARAMS = ['cursor', 'after', 'next', 'nextCursor', 'pageCursor', 'startingAfter', 'pageToken'];
+  // Regra da Pluggy: a próxima página é GET /v2/transactions{next}, ou seja, o valor de "next" da
+  // resposta anterior é ANEXADO ao caminho (ex.: "/abc123" ou "?after=abc123"). Não vai em parâmetro.
+  // O v2 também não aceita from/to: o recorte por data é feito aqui.
   async function transactionsV2(accountId, from, to) {
     const out = [];
-    let cursor = null, cursorParam = 0;
+    let next = '';
     for (let n = 0; n < 2000; n++) {
-      let body;
-      if (!cursor) body = await get('/v2/transactions', { accountId });
-      else if (/^(https?:)?\//.test(cursor)) { const u = new URL(cursor, baseUrl); body = await get(u.pathname, Object.fromEntries(u.searchParams)); }
-      else {
-        for (;;) {
-          try { body = await get('/v2/transactions', { accountId, [CURSOR_PARAMS[cursorParam]]: cursor }); break; }
-          catch (e) {
-            if (e.status === 400 && /not accepted/i.test(e.message) && cursorParam < CURSOR_PARAMS.length - 1) { cursorParam++; continue; }
-            throw e;
-          }
-        }
-      }
+      const suffix = next && !/^[/?]/.test(next) ? `/${encodeURIComponent(next)}` : next;
+      const body = await get(`/v2/transactions${suffix}`, { accountId });
       const rows = body.results || body.data || [];
       out.push(...rows);
-      const nx = body.next ?? body.nextCursor ?? body.cursor ?? body.pagination?.next ?? body.pagination?.nextCursor ?? body.links?.next ?? null;
-      cursor = typeof nx === 'string' && nx ? nx : null;
-      if (!cursor || !rows.length) break;
+      const nx = body.next ?? body.nextCursor ?? body.pagination?.next ?? null;
+      next = typeof nx === 'string' && nx ? nx : '';
+      if (!next || !rows.length) break;
     }
     const d = (t) => String(t.date || '').slice(0, 10);
-    return out.filter((t) => (!from || d(t) >= from) && (!to || d(t) <= to)); // o v2 não aceita from/to
+    return out.filter((t) => (!from || d(t) >= from) && (!to || d(t) <= to));
   }
 
   return {

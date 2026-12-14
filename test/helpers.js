@@ -36,15 +36,16 @@ export function startFakePluggy() {
       if (url.pathname === '/consents') return send(200, { results: state.items[q.get('itemId')]?.consent ? [state.items[q.get('itemId')].consent] : [] });
       if (url.pathname === '/accounts') return send(200, { results: state.accounts[q.get('itemId')] || [] });
       if (url.pathname === '/transactions') return send(410, { message: 'This endpoint is deprecated. Use GET /v2/transactions with cursor pagination instead.' });
-      if (url.pathname === '/v2/transactions') {
+      const mv2 = url.pathname.match(/^\/v2\/transactions(?:\/(.+))?$/);
+      if (mv2) {
         if (state.delayMs) return setTimeout(() => respondTx(), state.delayMs);
         return respondTx();
         function respondTx() {
         if (q.has('from') || q.has('to')) return send(400, { message: "Query parameters 'from', 'to' are not accepted by this endpoint" });
         const all = state.transactions[q.get('accountId')] || [];
-        for (const k of q.keys()) if (!['accountId', 'after'].includes(k)) return send(400, { message: `Query parameter '${k}' is not accepted by this endpoint` });
-        const size = 200, start = Number(q.get('after')) || 0;
-        const next = start + size < all.length ? String(start + size) : null;
+        for (const k of q.keys()) if (k !== 'accountId') return send(400, { message: `Query parameter '${k}' is not accepted by this endpoint` });
+        const size = 200, start = Number(mv2[1]) || 0;
+        const next = start + size < all.length ? `/${start + size}` : null;
         return send(200, { results: all.slice(start, start + size), next });
         }
       }
