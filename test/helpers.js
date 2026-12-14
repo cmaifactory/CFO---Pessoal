@@ -42,7 +42,8 @@ export function startFakePluggy() {
         function respondTx() {
         if (q.has('from') || q.has('to')) return send(400, { message: "Query parameters 'from', 'to' are not accepted by this endpoint" });
         const all = state.transactions[q.get('accountId')] || [];
-        const size = 200, start = Number(q.get('cursor')) || 0;
+        for (const k of q.keys()) if (!['accountId', 'after'].includes(k)) return send(400, { message: `Query parameter '${k}' is not accepted by this endpoint` });
+        const size = 200, start = Number(q.get('after')) || 0;
         const next = start + size < all.length ? String(start + size) : null;
         return send(200, { results: all.slice(start, start + size), next });
         }
