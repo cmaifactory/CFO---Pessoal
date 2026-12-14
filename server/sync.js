@@ -252,13 +252,14 @@ export class Syncer {
         return { a, acct, from, txs, bills };
       }));
 
-      // Contas "espelho": a Pluggy às vezes devolve a mesma conta duas vezes (mesmo tipo/nome/final) com IDs diferentes.
-      // A de menor id é a principal; do espelho só entra o que a principal não tem (mesma data, valor, tipo e descrição).
+      // Contas "espelho": a Pluggy devolve a mesma conta mais de uma vez (no mesmo item ou em itens diferentes do
+      // mesmo login MeuPluggy) com IDs diferentes. Vale a de menor id na casa toda (mesmo tipo/nome/final);
+      // do espelho só entra o que a principal não tem (mesma data, valor, tipo e descrição).
       fetched.sort((x, y) => Number(x.acct.id) - Number(y.acct.id));
-      const canonOf = new Map(), mirrorOf = new Map();
+      const mirrorOf = new Map();
       for (const { acct } of fetched) {
-        const k = `${acct.type}|${acct.name}|${acct.number || ''}`;
-        if (canonOf.has(k)) mirrorOf.set(acct.id, canonOf.get(k)); else canonOf.set(k, acct.id);
+        const c = await db.get(`SELECT MIN(id) id FROM bank_accounts WHERE household_id = ? AND type = ? AND name = ? AND COALESCE(number, '') = ?`, hid, acct.type, acct.name, acct.number || '');
+        if (c && Number(c.id) !== Number(acct.id)) mirrorOf.set(acct.id, c.id);
       }
       for (const { acct, from, txs, bills } of fetched) {
         const canon = mirrorOf.get(acct.id);
@@ -290,7 +291,7 @@ export class Syncer {
             }
           });
         }
-        for (const b of bills) { await upsertBillExpense(db, hid, acct, b, hoje); stats.faturas++; }
+        if (!canon) for (const b of bills) { await upsertBillExpense(db, hid, acct, b, hoje); stats.faturas++; }
       }
 
       const [inv, loans] = await Promise.all([api.investments(item.item_id), api.loans(item.item_id)]);

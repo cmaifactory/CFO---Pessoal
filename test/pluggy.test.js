@@ -204,3 +204,15 @@ test('Conta espelho (mesma conta devolvida 2x pela Pluggy) não duplica transaç
   await C.post('/api/bancos/sincronizar', { itemId: it.body.id }); // idempotente
   assert.equal(await count(), 1);
 });
+
+test('Mesma conta em itens diferentes do mesmo login não duplica', async () => {
+  const ITEM4 = '44444444-4444-4444-8444-444444444444';
+  fake.state.items[ITEM4] = { id: ITEM4, status: 'UPDATED', connector: { name: 'Banco Espelho' } };
+  fake.state.accounts[ITEM4] = [{ id: 'mir-3', type: 'BANK', subtype: 'CHECKING_ACCOUNT', name: 'itau', balance: 72.22, number: '99-3' }];
+  fake.state.transactions['mir-3'] = [{ id: 'm3', date: addDays(T, -3) + 'T12:00:00Z', amount: -509.07, description: 'PAGTO FINANC VEIC ESPELHO', type: 'DEBIT', status: 'POSTED' }];
+  const conn = (await C.get('/api/bancos')).body.conexoes[0];
+  const it = await C.post(`/api/bancos/conexoes/${conn.id}/itens`, { itemId: ITEM4, nome: 'Outro item' });
+  await C.post('/api/bancos/sincronizar', { itemId: it.body.id });
+  const n = (await C.get('/api/despesas?mes=' + addDays(T, -3).slice(0, 7))).body.filter((d) => /ESPELHO/i.test(d.descricao)).length;
+  assert.equal(n, 1);
+});
