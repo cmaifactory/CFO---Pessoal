@@ -41,7 +41,7 @@ export default function bankRoutes(ctx) {
     const [conns, itens, contasRaw, produtosRaw, rev] = await Promise.all([
       db.all('SELECT id, label, created_at, last_error FROM pluggy_connections WHERE household_id = ? ORDER BY id', h),
       db.all('SELECT * FROM pluggy_items WHERE household_id = ? ORDER BY id', h),
-      db.all(`SELECT a.*, i.label item_label, i.connector_name FROM bank_accounts a JOIN pluggy_items i ON i.id = a.item_row_id WHERE a.household_id = ? ORDER BY a.type, a.name`, h),
+      db.all(`SELECT a.*, i.label item_label, i.connector_name, i.item_id FROM bank_accounts a JOIN pluggy_items i ON i.id = a.item_row_id WHERE a.household_id = ? ORDER BY a.type, a.name`, h),
       db.all('SELECT * FROM bank_products WHERE household_id = ? ORDER BY kind, name', h),
       db.get('SELECT COUNT(*) n FROM bank_transactions WHERE household_id = ? AND revisar = 1', h),
     ]);
@@ -51,7 +51,7 @@ export default function bankRoutes(ctx) {
       itens: itens.filter((i) => i.connection_id === c.id).map((i) => ({ id: i.id, itemId: i.item_id, nome: i.label, banco: i.connector_name, status: i.status, ultimaSync: i.last_sync_at, erro: i.last_error,
         consentimentoExpiraEm: i.consent_expires_at, sincronizando: !!(i.sync_started_at && i.sync_started_at > stale) })),
     }));
-    const contas = contasRaw.map((a) => ({ id: a.id, nome: a.name, tipo: a.type, subtipo: a.subtype, final: a.number, saldo: fromCents(a.balance_cents), banco: a.connector_name || a.item_label, atualizadoEm: a.updated_at }));
+    const contas = contasRaw.map((a) => ({ id: a.id, nome: a.name, tipo: a.type, subtipo: a.subtype, final: a.number, saldo: fromCents(a.balance_cents), banco: a.connector_name || a.item_label, item: String(a.item_id || '').slice(0, 8), atualizadoEm: a.updated_at }));
     const produtos = produtosRaw.map((p) => ({ tipo: p.kind, nome: p.name, saldo: fromCents(p.balance_cents) }));
     const limite = addDays(today(), 30);
     const alertas = [];
