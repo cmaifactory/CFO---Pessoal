@@ -252,7 +252,22 @@ export class Syncer {
         return { a, acct, from, txs, bills };
       }));
 
+      // Contas "espelho": a Pluggy às vezes devolve a mesma conta duas vezes (mesmo tipo/nome/final) com IDs diferentes.
+      // A de menor id é a principal; do espelho só entra o que a principal não tem (mesma data, valor, tipo e descrição).
+      fetched.sort((x, y) => Number(x.acct.id) - Number(y.acct.id));
+      const canonOf = new Map(), mirrorOf = new Map();
+      for (const { acct } of fetched) {
+        const k = `${acct.type}|${acct.name}|${acct.number || ''}`;
+        if (canonOf.has(k)) mirrorOf.set(acct.id, canonOf.get(k)); else canonOf.set(k, acct.id);
+      }
       for (const { acct, from, txs, bills } of fetched) {
+        const canon = mirrorOf.get(acct.id);
+        if (canon) { // limpa duplicatas já importadas deste espelho
+          const dups = await db.all(`SELECT d.* FROM bank_transactions d WHERE d.account_id = ? AND EXISTS (SELECT 1 FROM bank_transactions c
+            WHERE c.account_id = ? AND c.data = d.data AND c.valor_cents = d.valor_cents AND c.tipo = d.tipo AND c.descricao = d.descricao)`, acct.id, canon);
+          for (const d of dups) { await unlinkTx(db, hid, d); await db.run('DELETE FROM bank_transactions WHERE id = ?', d.id); stats.duplicadas = (stats.duplicadas || 0) + 1; }
+        }
+        const canonSigs = canon ? new Set((await db.all('SELECT data, valor_cents, tipo, descricao FROM bank_transactions WHERE account_id = ?', canon)).map((r) => `${r.data}|${r.valor_cents}|${r.tipo}|${r.descricao}`)) : null;
         const have = new Set((await db.all('SELECT pluggy_id FROM bank_transactions WHERE account_id = ? AND data >= ?', acct.id, from)).map((r) => r.pluggy_id));
         const rows = [];
         for (const r of txs) {
@@ -263,6 +278,7 @@ export class Syncer {
           const credit = acct.type === 'CREDIT' ? r.type === 'CREDIT' : (r.type ? r.type === 'CREDIT' : raw > 0);
           const t = { descricao: String(r.description || r.descriptionRaw || 'Sem descrição').trim().slice(0, 200), tipo: credit ? 'CREDIT' : 'DEBIT', categoria_pluggy: r.category || null };
           const c = classifyMem(rules, acct, t);
+          if (canonSigs && canonSigs.has(`${data}|${Math.abs(toCents(raw))}|${t.tipo}|${t.descricao}`)) continue; // espelho da conta principal
           rows.push([hid, acct.id, String(r.id), data, t.descricao, Math.abs(toCents(raw)), t.tipo, t.categoria_pluggy, c.categoria, c.classe, c.revisar]);
         }
         if (rows.length) {
