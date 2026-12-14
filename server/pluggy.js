@@ -71,13 +71,14 @@ export function createPluggyClient({ baseUrl, clientId, clientSecret, fetchImpl 
     const out = [];
     let cursor = null;
     for (let n = 0; n < 2000; n++) {
-      const body = await get('/v2/transactions', { accountId, from, to, cursor });
+      const body = await get('/v2/transactions', { accountId, cursor }); // o v2 não aceita from/to: filtramos por data aqui
       const rows = body.results || body.data || [];
       out.push(...rows);
       cursor = body.next ?? body.nextCursor ?? body.cursor ?? body.pagination?.next ?? body.pagination?.nextCursor ?? null;
       if (!cursor || !rows.length) break;
     }
-    return out;
+    const d = (t) => String(t.date || '').slice(0, 10);
+    return out.filter((t) => (!from || d(t) >= from) && (!to || d(t) <= to));
   }
 
   return {
