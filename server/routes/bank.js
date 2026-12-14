@@ -36,6 +36,19 @@ export default function bankRoutes(ctx) {
   const hid = (req) => req.user.household_id;
   const idParam = (req) => { const id = Number(req.params.id); if (!Number.isInteger(id)) throw bad('id inválido'); return id; };
 
+  // Diagnóstico de duplicatas: grupos de transações idênticas (data, valor, tipo, descrição) e de quais contas/itens vêm.
+  r.get('/diagnostico', async (req, res) => {
+    const h = hid(req);
+    const grupos = await db.all(`SELECT t.data, t.valor_cents, t.tipo, t.descricao, COUNT(*) n,
+        STRING_AGG(a.id::text || ':' || a.name || ' ' || COALESCE(a.number, '') || ' [' || a.type || '/' || COALESCE(a.subtype, '') || '] item ' || SUBSTRING(i.item_id, 1, 8), ' | ') contas
+      FROM bank_transactions t JOIN bank_accounts a ON a.id = t.account_id JOIN pluggy_items i ON i.id = a.item_row_id
+      WHERE t.household_id = ? GROUP BY t.data, t.valor_cents, t.tipo, t.descricao HAVING COUNT(*) > 1 ORDER BY t.data DESC LIMIT 15`, h);
+    const contas = await db.all(`SELECT a.id, a.name, a.number, a.type, a.subtype, SUBSTRING(i.item_id, 1, 8) item, (SELECT COUNT(*) FROM bank_transactions t WHERE t.account_id = a.id) txs
+      FROM bank_accounts a JOIN pluggy_items i ON i.id = a.item_row_id WHERE a.household_id = ? ORDER BY a.id`, h);
+    const dupDesp = await db.all(`SELECT descricao, vencimento, valor_cents, origem, COUNT(*) n FROM expenses WHERE household_id = ? AND origem = 'banco' GROUP BY descricao, vencimento, valor_cents, origem HAVING COUNT(*) > 1 ORDER BY vencimento DESC LIMIT 15`, h).catch(() => []);
+    res.json({ contas, transacoesRepetidas: grupos.map((g) => ({ ...g, valor: fromCents(g.valor_cents), n: Number(g.n) })), despesasBancoRepetidas: dupDesp });
+  });
+
   r.get('/', async (req, res) => {
     const h = hid(req);
     const [conns, itens, contasRaw, produtosRaw, rev] = await Promise.all([

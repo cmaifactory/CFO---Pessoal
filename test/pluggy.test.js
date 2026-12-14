@@ -216,3 +216,9 @@ test('Mesma conta em itens diferentes do mesmo login não duplica', async () => 
   const n = (await C.get('/api/despesas?mes=' + addDays(T, -3).slice(0, 7))).body.filter((d) => /ESPELHO/i.test(d.descricao)).length;
   assert.equal(n, 1);
 });
+
+test('Diagnóstico de duplicatas responde', async () => {
+  const r = await C.get('/api/bancos/diagnostico');
+  assert.equal(r.status, 200);
+  assert.ok(Array.isArray(r.body.contas) && Array.isArray(r.body.transacoesRepetidas));
+});
