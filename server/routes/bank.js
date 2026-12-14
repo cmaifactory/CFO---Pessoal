@@ -1,9 +1,9 @@
 import { Router } from 'express';
 import { requireAuth, audit } from './auth.js';
-import { bad, HttpError, str, fromCents, descKey, today, addDays } from '../util.js';
+import { bad, HttpError, str, fromCents, descKey, today, addDays, normKey } from '../util.js';
 import { encrypt } from '../crypto.js';
 import { createPluggyClient } from '../pluggy.js';
-import { learnRule, reprocessTx, unlinkTx } from '../sync.js';
+import { learnRule, reprocessTx, unlinkTx, loadPeople, matchesPerson, mapCategory, PESSOA_CAT } from '../sync.js';
 import { signJob } from '../jobtoken.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -35,6 +35,34 @@ export default function bankRoutes(ctx) {
   r.use(requireAuth);
   const hid = (req) => req.user.household_id;
   const idParam = (req) => { const id = Number(req.params.id); if (!Number.isInteger(id)) throw bad('id inválido'); return id; };
+
+  // Pessoas ignoradas: entradas/saídas cuja descrição contém o nome não contam como receita nem despesa.
+  r.get('/pessoas', async (req, res) => res.json(await db.all('SELECT id, nome FROM pessoas_ignoradas WHERE household_id = ? ORDER BY nome', hid(req))));
+  r.post('/pessoas', async (req, res) => {
+    const nome = str(req.body.nome, { required: true, name: 'nome', max: 80 });
+    const chave = normKey(nome).trim();
+    if (chave.length < 4) throw bad('Informe pelo menos 4 letras do nome (ex.: Jessica Martins)');
+    if (await db.get('SELECT 1 x FROM pessoas_ignoradas WHERE household_id = ? AND chave = ?', hid(req), ` ${chave} `)) throw bad('Esta pessoa já está na lista');
+    const people = [` ${chave} `];
+    const id = await db.insert('INSERT INTO pessoas_ignoradas (household_id, nome, chave, created_at) VALUES (?,?,?,?)', hid(req), nome, ` ${chave} `, new Date().toISOString().slice(0, 19).replace('T', ' '));
+    // reclassifica o que já foi importado
+    const cand = await db.all(`SELECT t.id, t.descricao FROM bank_transactions t JOIN bank_accounts a ON a.id = t.account_id WHERE t.household_id = ? AND t.classe IN ('despesa','receita','interna') AND a.type <> 'CREDIT'`, hid(req));
+    let n = 0;
+    await db.tx(async (tx) => { for (const t of cand) if (matchesPerson(people, t.descricao)) { await reprocessTx(tx, hid(req), t.id, { classe: 'ignorada', categoria: PESSOA_CAT }); n++; } });
+    await audit(db, req, 'pessoa_ignorada', nome);
+    res.status(201).json({ id, reclassificadas: n });
+  });
+  r.delete('/pessoas/:id', async (req, res) => {
+    const id = idParam(req);
+    if (!(await db.run('DELETE FROM pessoas_ignoradas WHERE id = ? AND household_id = ?', id, hid(req))).changes) throw new HttpError(404, 'Pessoa não encontrada');
+    // devolve ao fluxo normal o que só estava ignorado por causa dela
+    const people = await loadPeople(db, hid(req));
+    const cand = await db.all(`SELECT id, descricao, tipo, categoria_pluggy FROM bank_transactions WHERE household_id = ? AND classe = 'ignorada' AND categoria = ?`, hid(req), PESSOA_CAT);
+    let n = 0;
+    await db.tx(async (tx) => { for (const t of cand) if (!matchesPerson(people, t.descricao)) {
+      await reprocessTx(tx, hid(req), t.id, { classe: t.tipo === 'CREDIT' ? 'receita' : 'despesa', categoria: t.tipo === 'CREDIT' ? null : mapCategory(t.categoria_pluggy) }); n++; } });
+    res.json({ ok: true, restauradas: n });
+  });
 
   // Diagnóstico de duplicatas: grupos de transações idênticas (data, valor, tipo, descrição) e de quais contas/itens vêm.
   r.get('/diagnostico', async (req, res) => {
@@ -72,7 +100,8 @@ export default function bankRoutes(ctx) {
       if (i.erro) alertas.push({ tipo: 'erro', mensagem: `${i.nome || i.banco || 'Conexão'}: ${i.erro}` });
       if (i.consentimentoExpiraEm && i.consentimentoExpiraEm.slice(0, 10) <= limite) alertas.push({ tipo: 'consentimento', mensagem: `${i.nome || i.banco || 'Conexão'}: consentimento expira em ${i.consentimentoExpiraEm.slice(0, 10).split('-').reverse().join('/')}. Renove no Meu Pluggy.` });
     }
-    res.json({ conexoes, contas, produtos, revisar: rev.n, alertas, sincronizando: conexoes.some((c) => c.itens.some((i) => i.sincronizando)) });
+    const pessoas = await db.all('SELECT id, nome FROM pessoas_ignoradas WHERE household_id = ? ORDER BY nome', h);
+    res.json({ pessoas, conexoes, contas, produtos, revisar: rev.n, alertas, sincronizando: conexoes.some((c) => c.itens.some((i) => i.sincronizando)) });
   });
 
   // Credenciais: cifradas (AES-256-GCM) e nunca devolvidas ao navegador.

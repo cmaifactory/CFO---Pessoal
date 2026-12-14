@@ -267,6 +267,8 @@ async function bancos(v) {
       <li>Aqui, cadastre o par de credenciais abaixo. Ele é validado, cifrado (AES-256-GCM) no servidor e <b>nunca volta ao navegador</b>.</li>
       <li>Para cada banco conectado, adicione o <b>ID do item</b> (UUID). A sincronização roda sozinha a cada 24 h.</li></ol>
       <button class="btn" data-act="nova-conn">+ Adicionar credenciais da Pluggy</button></div>
+    <div class="card" style="margin-top:14px"><div class="row sp"><h3>Pessoas ignoradas <span class="small muted">não contam como receita nem despesa</span></h3><button class="btn sm" data-act="nova-pessoa">+ Pessoa</button></div>
+      ${b.pessoas.length ? `<table><tbody>${b.pessoas.map((x) => `<tr><td>${esc(x.nome)}</td><td class="act"><button class="btn sm danger" data-act="del-pessoa" data-id="${x.id}" aria-label="Remover pessoa">✕</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted small">Ninguém na lista. Ex.: o nome da sua esposa, para não contar Pix entre vocês.</p>'}</div>
     ${b.conexoes.map((c) => `<div class="card" style="margin-top:14px"><div class="row sp"><h3>${esc(c.nome)} <span class="small muted">credenciais cifradas</span></h3>
       <span><button class="btn sm" data-act="connect" data-id="${c.id}">Conectar via Pluggy</button> <button class="btn sm" data-act="novo-item" data-id="${c.id}">+ Banco (ID manual)</button> <button class="btn sm danger" data-act="del-conn" data-id="${c.id}">Remover</button></span></div>
       ${c.itens.length ? `<table><tbody>${c.itens.map((i) => `<tr><td>${esc(i.nome || i.banco || 'Item')}<div class="small muted">${esc(i.banco || '')} · ${esc(i.itemId.slice(0, 8))}…</div>${i.erro ? `<div class="small" style="color:#b42318;margin-top:4px">${esc(i.erro)}</div>` : ''}</td>
@@ -368,6 +370,9 @@ const A = {
     { name: 'nome', label: 'Titular (ex.: Gustavo)', required: true }, { name: 'clientId', label: 'Client ID', required: true, autocomplete: 'off' },
     { name: 'clientSecret', label: 'Client Secret', type: 'password', required: true, autocomplete: 'off', hint: 'Fica cifrado no servidor. Nunca cole este segredo em chat ou e-mail.' }],
     onSave: async (d) => { await api('POST', '/bancos/conexoes', d); toast('Credenciais validadas e salvas'); loadView(); } }),
+  'nova-pessoa': () => formModal({ title: 'Ignorar movimentações com uma pessoa', submit: 'Adicionar', fields: [{ name: 'nome', label: 'Nome como aparece no extrato (ex.: Jessica Martins)', required: true, autocomplete: 'off' }],
+    onSave: async (d) => { const r = await api('POST', '/bancos/pessoas', d); toast(`${r.reclassificadas} movimentação(ões) já importada(s) deixaram de contar.`); loadView(); } }),
+  'del-pessoa': async (el) => { if (confirm('Voltar a contar as movimentações com esta pessoa?')) { await api('DELETE', `/bancos/pessoas/${el.dataset.id}`); loadView(); } },
   connect: async (el) => {
     const r = await api('POST', `/bancos/conexoes/${el.dataset.id}/connect-token`, {});
     if (!window.PluggyConnect) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = r.connectUrl; s.onload = ok; s.onerror = () => no(new Error('Não foi possível carregar o Pluggy Connect')); document.head.appendChild(s); });

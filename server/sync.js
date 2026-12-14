@@ -1,7 +1,7 @@
 // Importação de transações do Open Finance (via Pluggy), categorização, conciliação e contas a pagar.
 import { decrypt } from './crypto.js';
 import { createPluggyClient } from './pluggy.js';
-import { today, addDays, daysBetween, descKey, overlap, toCents } from './util.js';
+import { today, addDays, daysBetween, descKey, overlap, toCents, normKey } from './util.js';
 
 const PAGTO_FATURA = /(pag(amento|to)?\.?\s*(de\s*)?fatura|fatura\s*(do\s*)?cart|pgto\s*cart|pagto\s*cart|pagamento\s*cart)/i;
 const RUN_TTL_MS = 15 * 60e3; // trava de sincronização considerada órfã após 15 min
@@ -32,9 +32,14 @@ export async function learnRule(db, hid, descricao, { categoria, classe }) {
   else await db.run('INSERT INTO regras (household_id, pattern, categoria, classe) VALUES (?,?,?,?)', hid, key, categoria ?? null, classe ?? null);
 }
 
-export function classifyMem(rules, acct, t) {
+export const PESSOA_CAT = 'Ignorada (pessoa)';
+export const loadPeople = async (db, hid) => (await db.all('SELECT chave FROM pessoas_ignoradas WHERE household_id = ?', hid)).map((r) => r.chave);
+export const matchesPerson = (people, descricao) => { const k = normKey(descricao); return people.some((p) => k.includes(p)); };
+
+export function classifyMem(rules, acct, t, people = []) {
   const credit = t.tipo === 'CREDIT';
   if (acct.type === 'CREDIT') return { classe: 'cartao', categoria: 'Cartão', revisar: 0 };
+  if (people.length && matchesPerson(people, t.descricao)) return { classe: 'ignorada', categoria: PESSOA_CAT, revisar: 0 };
   const rule = findRule(rules, descKey(t.descricao));
   const dflt = credit ? 'receita' : 'despesa';
   if (rule) return { classe: rule.classe === 'interna' || rule.classe === 'ignorada' ? rule.classe : dflt, categoria: rule.categoria || mapCategory(t.categoria_pluggy), revisar: 0 };
@@ -242,6 +247,7 @@ export class Syncer {
       const accounts = await api.accounts(item.item_id);
       const hoje = today(this.now());
       const rules = await loadRules(db, hid);
+      const people = await loadPeople(db, hid);
       const acctRows = [];
       for (const a of accounts) {
         const bal = a.balance == null ? null : toCents(a.balance);
@@ -287,7 +293,7 @@ export class Syncer {
           if (!data || !Number.isFinite(raw) || raw === 0) continue;
           const credit = acct.type === 'CREDIT' ? r.type === 'CREDIT' : (r.type ? r.type === 'CREDIT' : raw > 0);
           const t = { descricao: String(r.description || r.descriptionRaw || 'Sem descrição').trim().slice(0, 200), tipo: credit ? 'CREDIT' : 'DEBIT', categoria_pluggy: r.category || null };
-          const c = classifyMem(rules, acct, t);
+          const c = classifyMem(rules, acct, t, people);
           if (canonSigs && canonSigs.has(`${data}|${Math.abs(toCents(raw))}|${t.tipo}|${t.descricao}`)) continue; // espelho da conta principal
           rows.push([hid, acct.id, String(r.id), data, t.descricao, Math.abs(toCents(raw)), t.tipo, t.categoria_pluggy, c.categoria, c.classe, c.revisar]);
         }

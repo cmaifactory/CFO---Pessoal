@@ -62,6 +62,8 @@ export function descKey(desc) {
     .normalize('NFD').replace(/[̀-ͯ]/g, '')
     .toUpperCase().replace(/[0-9]+/g, ' ').replace(/[^A-Z]+/g, ' ').trim().replace(/\s+/g, ' ').slice(0, 48);
 }
+// Chave normalizada SEM truncar (para achar nomes de pessoas em descrições longas).
+export const normKey = (desc) => ' ' + String(desc || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z]+/g, ' ').trim().replace(/\s+/g, ' ') + ' ';
 const STOP = new Set(['PIX', 'TED', 'DOC', 'PAGAMENTO', 'PGTO', 'PAG', 'COMPRA', 'DEBITO', 'CREDITO', 'ENVIADO', 'ENVIADA', 'RECEBIDO', 'RECEBIDA', 'TRANSFERENCIA', 'BOLETO', 'CONTA', 'DE', 'DA', 'DO', 'DAS', 'DOS', 'LTDA', 'SA', 'COM', 'EM', 'PARA', 'POR', 'CARTAO']);
 export function tokens(desc) {
   return new Set(descKey(desc).split(' ').filter((t) => t.length >= 3 && !STOP.has(t)));

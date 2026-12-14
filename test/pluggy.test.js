@@ -240,3 +240,29 @@ test('Remover item desfaz os lançamentos gerados e não deixa órfãos que dupl
   await C.post('/api/bancos/sincronizar', { itemId: it2.body.id });
   assert.equal(await count(), 1);
 });
+
+test('Pessoas ignoradas: Pix com a esposa não entra como receita nem despesa (retroativo e futuro)', async () => {
+  const ITEM6 = '66666666-6666-4666-8666-666666666666';
+  fake.state.items[ITEM6] = { id: ITEM6, status: 'UPDATED', connector: { name: 'Banco Pessoa' } };
+  fake.state.accounts[ITEM6] = [{ id: 'pes-1', type: 'BANK', subtype: 'CHECKING_ACCOUNT', name: 'pessoa', balance: 1, number: '22-2' }];
+  const d = addDays(T, -4);
+  const tx = (id, amount, desc, type) => ({ id, date: d + 'T12:00:00Z', amount, description: desc, type, status: 'POSTED' });
+  fake.state.transactions['pes-1'] = [tx('p1', -123.45, 'Pix enviado Maria Fulana de Tal', 'DEBIT'), tx('p2', 321.09, 'Pix recebido Maria Fulana de Tal', 'CREDIT'), tx('p3', -9.99, 'PADARIA PESSOA', 'DEBIT')];
+  const conn = (await C.get('/api/bancos')).body.conexoes[0];
+  const it = await C.post(`/api/bancos/conexoes/${conn.id}/itens`, { itemId: ITEM6, nome: 'Pessoa' });
+  await C.post('/api/bancos/sincronizar', { itemId: it.body.id });
+  const mes = d.slice(0, 7);
+  const desp = async () => (await C.get('/api/despesas?mes=' + mes)).body.filter((x) => /MARIA FULANA|PADARIA PESSOA/i.test(x.descricao)).length;
+  const rec = async () => (await C.get('/api/receitas?mes=' + mes)).body.filter((x) => /MARIA FULANA/i.test(x.descricao)).length;
+  assert.equal(await desp(), 2); assert.equal(await rec(), 1);
+  const add = await C.post('/api/bancos/pessoas', { nome: 'Maria Fulana' });
+  assert.equal(add.status, 201); assert.equal(add.body.reclassificadas, 2);
+  assert.equal(await desp(), 1); assert.equal(await rec(), 0); // só a padaria sobra
+  fake.state.transactions['pes-1'].push({ id: 'p4', date: d + 'T13:00:00Z', amount: -50, description: 'PIX ENVIADO MARIA FULANA DE TAL 2', type: 'DEBIT', status: 'POSTED' });
+  await C.post('/api/bancos/sincronizar', { itemId: it.body.id }); // futuro: já entra ignorada
+  assert.equal(await desp(), 1);
+  assert.equal((await C.post('/api/bancos/pessoas', { nome: 'Maria Fulana' })).status, 400);
+  const del = await C.del(`/api/bancos/pessoas/${add.body.id}`);
+  assert.equal(del.status, 200);
+  assert.equal(await desp(), 3); assert.equal(await rec(), 1); // volta tudo ao normal
+});

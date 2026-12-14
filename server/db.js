@@ -128,6 +128,10 @@ CREATE TABLE IF NOT EXISTS regras (
   pattern TEXT NOT NULL, categoria TEXT, classe TEXT CHECK (classe IN ('interna','ignorada','despesa','receita')),
   hits INTEGER NOT NULL DEFAULT 0, UNIQUE (household_id, pattern)
 );
+CREATE TABLE IF NOT EXISTS pessoas_ignoradas (
+  id BIGSERIAL PRIMARY KEY, household_id BIGINT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  nome TEXT NOT NULL, chave TEXT NOT NULL, created_at TEXT, UNIQUE (household_id, chave)
+);
 CREATE TABLE IF NOT EXISTS debts (
   id BIGSERIAL PRIMARY KEY, household_id BIGINT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
   credor TEXT NOT NULL, origem TEXT, face_cents BIGINT NOT NULL, negociacao_cents BIGINT NOT NULL,
