@@ -35,13 +35,15 @@ export function startFakePluggy() {
       if (m) return state.items[m[1]] ? send(200, state.items[m[1]]) : send(404, { message: 'Item not found' });
       if (url.pathname === '/consents') return send(200, { results: state.items[q.get('itemId')]?.consent ? [state.items[q.get('itemId')].consent] : [] });
       if (url.pathname === '/accounts') return send(200, { results: state.accounts[q.get('itemId')] || [] });
-      if (url.pathname === '/transactions') {
+      if (url.pathname === '/transactions') return send(410, { message: 'This endpoint is deprecated. Use GET /v2/transactions with cursor pagination instead.' });
+      if (url.pathname === '/v2/transactions') {
         if (state.delayMs) return setTimeout(() => respondTx(), state.delayMs);
         return respondTx();
         function respondTx() {
         const all = (state.transactions[q.get('accountId')] || []).filter((t) => (!q.get('from') || t.date.slice(0, 10) >= q.get('from')) && (!q.get('to') || t.date.slice(0, 10) <= q.get('to')));
-        const size = Number(q.get('pageSize')) || 20, page = Number(q.get('page')) || 1;
-        return send(200, { total: all.length, totalPages: Math.max(1, Math.ceil(all.length / size)), page, results: all.slice((page - 1) * size, page * size) });
+        const size = 200, start = Number(q.get('cursor')) || 0;
+        const next = start + size < all.length ? String(start + size) : null;
+        return send(200, { results: all.slice(start, start + size), next });
         }
       }
       if (url.pathname === '/bills') return send(200, { total: 1, totalPages: 1, page: 1, results: state.bills[q.get('accountId')] || [] });

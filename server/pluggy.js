@@ -65,6 +65,21 @@ export function createPluggyClient({ baseUrl, clientId, clientSecret, fetchImpl 
     return out;
   }
 
+  // GET /transactions foi descontinuado pela Pluggy: usa /v2/transactions com paginação por cursor.
+  // O formato exato do cursor é lido de forma tolerante (next/nextCursor/cursor/pagination.*).
+  async function transactionsV2(accountId, from, to) {
+    const out = [];
+    let cursor = null;
+    for (let n = 0; n < 2000; n++) {
+      const body = await get('/v2/transactions', { accountId, from, to, cursor });
+      const rows = body.results || body.data || [];
+      out.push(...rows);
+      cursor = body.next ?? body.nextCursor ?? body.cursor ?? body.pagination?.next ?? body.pagination?.nextCursor ?? null;
+      if (!cursor || !rows.length) break;
+    }
+    return out;
+  }
+
   return {
     authenticate,
     ping: authenticate,
@@ -72,7 +87,7 @@ export function createPluggyClient({ baseUrl, clientId, clientSecret, fetchImpl 
     item: (id) => get(`/items/${encodeURIComponent(id)}`),
     consents: (itemId) => get('/consents', { itemId }).catch(() => ({ results: [] })),
     accounts: (itemId) => get('/accounts', { itemId }).then((b) => b.results || []),
-    transactions: (accountId, from, to) => getAll('/transactions', { accountId, from, to }),
+    transactions: (accountId, from, to) => transactionsV2(accountId, from, to),
     bills: (accountId) => getAll('/bills', { accountId }),
     investments: (itemId) => get('/investments', { itemId }).then((b) => b.results || []).catch(() => []),
     loans: (itemId) => get('/loans', { itemId }).then((b) => b.results || []).catch(() => []),
