@@ -222,3 +222,21 @@ test('Diagnóstico de duplicatas responde', async () => {
   assert.equal(r.status, 200);
   assert.ok(Array.isArray(r.body.contas) && Array.isArray(r.body.transacoesRepetidas));
 });
+
+test('Remover item desfaz os lançamentos gerados e não deixa órfãos que duplicam depois', async () => {
+  const ITEM5 = '55555555-5555-4555-8555-555555555555';
+  fake.state.items[ITEM5] = { id: ITEM5, status: 'UPDATED', connector: { name: 'Banco Orfao' } };
+  fake.state.accounts[ITEM5] = [{ id: 'orf-1', type: 'BANK', subtype: 'CHECKING_ACCOUNT', name: 'orfao', balance: 1, number: '11-1' }];
+  fake.state.transactions['orf-1'] = [{ id: 'o1', date: addDays(T, -2) + 'T12:00:00Z', amount: -77.77, description: 'COMPRA ORFAO XYZ', type: 'DEBIT', status: 'POSTED' }];
+  const conn = (await C.get('/api/bancos')).body.conexoes[0];
+  const mes = addDays(T, -2).slice(0, 7);
+  const count = async () => (await C.get('/api/despesas?mes=' + mes)).body.filter((d) => /ORFAO/i.test(d.descricao)).length;
+  const it = await C.post(`/api/bancos/conexoes/${conn.id}/itens`, { itemId: ITEM5, nome: 'Orfao' });
+  await C.post('/api/bancos/sincronizar', { itemId: it.body.id });
+  assert.equal(await count(), 1);
+  await C.del(`/api/bancos/itens/${it.body.id}`);
+  assert.equal(await count(), 0);
+  const it2 = await C.post(`/api/bancos/conexoes/${conn.id}/itens`, { itemId: ITEM5, nome: 'Orfao de novo' });
+  await C.post('/api/bancos/sincronizar', { itemId: it2.body.id });
+  assert.equal(await count(), 1);
+});

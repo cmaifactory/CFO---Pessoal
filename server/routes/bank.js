@@ -3,7 +3,7 @@ import { requireAuth, audit } from './auth.js';
 import { bad, HttpError, str, fromCents, descKey, today, addDays } from '../util.js';
 import { encrypt } from '../crypto.js';
 import { createPluggyClient } from '../pluggy.js';
-import { learnRule, reprocessTx } from '../sync.js';
+import { learnRule, reprocessTx, unlinkTx } from '../sync.js';
 import { signJob } from '../jobtoken.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -121,6 +121,9 @@ export default function bankRoutes(ctx) {
     res.status(201).json({ id: rid, banco: info.connector?.name || null, status: info.status || null });
   });
   r.delete('/itens/:id', async (req, res) => {
+    // desfaz lançamentos/baixas gerados pelas transações deste item antes de apagá-lo
+    const txs = await db.all('SELECT t.* FROM bank_transactions t JOIN bank_accounts a ON a.id = t.account_id WHERE a.item_row_id = ? AND t.household_id = ?', idParam(req), hid(req));
+    for (const t of txs) await unlinkTx(db, hid(req), t);
     if (!(await db.run('DELETE FROM pluggy_items WHERE id = ? AND household_id = ?', idParam(req), hid(req))).changes) throw new HttpError(404, 'Item não encontrado');
     res.json({ ok: true });
   });

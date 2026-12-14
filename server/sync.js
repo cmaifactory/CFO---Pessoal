@@ -123,6 +123,15 @@ export async function unlinkTx(db, hid, t) {
   await db.run('UPDATE bank_transactions SET expense_id=NULL, income_id=NULL, processed=0 WHERE id=?', t.id);
 }
 
+// Lançamentos/baixas que apontam para uma transação que não existe mais (ex.: item removido ou conta espelho limpa).
+export async function cleanOrphans(db, hid) {
+  await db.run(`DELETE FROM expenses WHERE household_id = ? AND origem = 'banco' AND bank_tx_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bank_transactions t WHERE t.id = expenses.bank_tx_id)`, hid);
+  await db.run(`UPDATE expenses SET bank_tx_id = NULL, baixa_auto = 0, status = 'Em aberto', pago_em = NULL WHERE household_id = ? AND baixa_auto = 1 AND bank_tx_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bank_transactions t WHERE t.id = expenses.bank_tx_id)`, hid);
+  await db.run(`UPDATE expenses SET bank_tx_id = NULL WHERE household_id = ? AND bank_tx_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bank_transactions t WHERE t.id = expenses.bank_tx_id)`, hid);
+  await db.run(`DELETE FROM incomes WHERE household_id = ? AND origem = 'banco' AND bank_tx_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bank_transactions t WHERE t.id = incomes.bank_tx_id)`, hid);
+  await db.run(`UPDATE incomes SET bank_tx_id = NULL WHERE household_id = ? AND bank_tx_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bank_transactions t WHERE t.id = incomes.bank_tx_id)`, hid);
+}
+
 export async function reprocessTx(db, hid, txId, { categoria, classe } = {}) {
   const t = await db.get('SELECT * FROM bank_transactions WHERE id = ? AND household_id = ?', txId, hid);
   if (!t) return null;
@@ -333,6 +342,7 @@ export class Syncer {
     const { db } = this;
     return db.tx(async (tx) => {
       await tx.run('SELECT pg_advisory_xact_lock(?)', hid); // um reconciliador por household
+      await cleanOrphans(tx, hid);
       const pairs = await pairInternalTransfers(tx, hid, addDays(today(this.now()), -400));
       const pend = await tx.all('SELECT * FROM bank_transactions WHERE household_id = ? AND processed = 0 ORDER BY data, id', hid);
       const cand = {
