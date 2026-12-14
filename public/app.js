@@ -52,7 +52,7 @@ async function watchSync() {
 }
 async function runSync(itemId) {
   const r = await api('POST', '/bancos/sincronizar', itemId ? { itemId } : {});
-  if (r.itens) {
+  if (Array.isArray(r.itens)) {
     toast(`${r.itens.reduce((s, i) => s + i.novas, 0)} nova(s) transação(ões); ${r.transferenciasInternas} transferência(s) interna(s)`);
     r.itens.filter((i) => i.erro).forEach((i) => toast(i.erro, true)); loadView(); return;
   }
