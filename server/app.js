@@ -2,6 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import { HttpError } from './util.js';
 import authRoutes, { authMiddleware } from './routes/auth.js';
+import insightsRoutes from './routes/insights.js';
 import financeRoutes from './routes/finance.js';
 import bankRoutes from './routes/bank.js';
 import consultorRoutes from './routes/consultor.js';
@@ -42,6 +43,7 @@ export function createApp(ctx) {
   app.use('/api/bancos', bankRoutes(ctx));
   app.use('/api/consultor', consultorRoutes(ctx));
   app.use('/api/conta', contaRoutes(ctx));
+  app.use('/api', insightsRoutes(ctx));
   app.use('/api', financeRoutes(ctx));
 
   app.use(express.static(PUBLIC, { extensions: ['html'] }));

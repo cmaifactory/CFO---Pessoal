@@ -9,7 +9,7 @@ const mshort = (m) => MESES[Number(m.slice(5)) - 1].slice(0, 3);
 const shift = (m, n) => { const d = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5) - 1 + n, 1)); return d.toISOString().slice(0, 7); };
 const hoje = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
 
-const S = { user: null, view: 'visao', mes: hoje().slice(0, 7), cats: [], filtros: { q: '', status: '', categoria: '' }, txFiltro: 'revisar' };
+const S = { mods: null, modMap: { despesas: {}, receitas: {} }, user: null, view: 'visao', mes: hoje().slice(0, 7), cats: [], filtros: { q: '', status: '', categoria: '' }, txFiltro: 'revisar' };
 
 async function api(method, path, body) {
   const res = await fetch('/api' + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' });
@@ -95,7 +95,7 @@ function formModal({ title, fields, values = {}, submit = 'Salvar', onSave }) {
   const input = (f) => {
     const v = values[f.name] ?? f.default ?? '';
     const common = `name="${f.name}" ${f.required ? 'required' : ''} ${f.autocomplete ? `autocomplete="${f.autocomplete}"` : ''}`;
-    if (f.type === 'select') return `<select ${common}>${f.options.map((o) => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+    if (f.type === 'select') return `<select ${common}>${f.options.map((o) => `<option value="${esc(o)}" ${o === v ? 'selected' : ''}>${esc(f.labels?.[o] ?? o)}</option>`).join('')}</select>`;
     if (f.type === 'textarea') return `<textarea ${common} rows="2">${esc(v)}</textarea>`;
     if (f.type === 'checkbox') return `<input type="checkbox" ${common} ${v ? 'checked' : ''} style="width:auto">`;
     return `<input type="${f.type || 'text'}" ${common} ${f.step ? `step="${f.step}"` : ''} ${f.min != null ? `min="${f.min}"` : ''} value="${esc(v)}">`;
@@ -115,8 +115,16 @@ function formModal({ title, fields, values = {}, submit = 'Salvar', onSave }) {
   dlg.showModal();
 }
 
+// ---------- modalidades (ícones) ----------
+const modById = (id) => (S.mods || []).find((m) => m.id === id) || { id, nome: id, icone: '📦', cor: '#adb5bd' };
+const chip = (id, attrs = '') => { const m = modById(id); return `<span class="mchip" style="--c:${esc(m.cor)}" title="${esc(m.nome)}" ${attrs}><i aria-hidden="true">${m.icone}</i><span>${esc(m.nome)}</span></span>`; };
+async function loadMods() { if (!S.mods) S.mods = await api('GET', '/modalidades'); }
+async function loadModMap() { await loadMods(); S.modMap = await api('GET', `/modalidades/mapa?mes=${S.mes}`); }
+const pickMod = (tipo, id) => formModal({ title: 'Modalidade deste lançamento', submit: 'Salvar e aprender', fields: [{ name: 'modalidade', label: 'Modalidade (vale para todos os lançamentos com a mesma descrição)', type: 'select', options: S.mods.filter((m) => m.tipo === tipo).map((m) => m.id), labels: Object.fromEntries(S.mods.map((m) => [m.id, `${m.icone} ${m.nome}`])), default: S.modMap[tipo === 'receita' ? 'receitas' : 'despesas'][id] }],
+  onSave: async (d) => { const r = await api('POST', '/modalidades/definir', { id, tipo, modalidade: d.modalidade }); toast(`${r.atualizados} lançamento(s) atualizado(s)`); loadView(); } });
+
 // ---------- shell ----------
-const NAV = [['visao', 'Visão geral', '▦'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
+const NAV = [['visao', 'Visão geral', '▦'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
 
 function render() {
   const app = $('#app');
@@ -131,7 +139,7 @@ function render() {
 const loadView = guard(async () => {
   const v = $('#view');
   v.innerHTML = '<p class="muted">Carregando…</p>';
-  await ({ visao, despesas, receitas, dividas, bancos, consultor, conta }[S.view])(v);
+  await ({ visao, despesas, receitas, dividas, bancos, investimentos, insights, consultor, conta }[S.view])(v);
 });
 
 function monthBar(title, extra = '') {
@@ -140,7 +148,8 @@ function monthBar(title, extra = '') {
 
 // ---------- Visão geral ----------
 async function visao(v) {
-  const [r, b] = await Promise.all([api('GET', `/resumo?mes=${S.mes}`), api('GET', '/bancos')]);
+  await loadMods();
+  const [r, b, md, ins] = await Promise.all([api('GET', `/resumo?mes=${S.mes}`), api('GET', '/bancos'), api('GET', `/modalidades/resumo?mes=${S.mes}`), api('GET', `/insights?mes=${S.mes}`).catch(() => ({ itens: [] }))]);
   S.revisar = b.revisar;
   const aberto = r.porStatus.filter((s) => s.status !== 'Pago').reduce((s, x) => s + x.total, 0);
   const max = Math.max(1, ...r.serie.map((s) => Math.max(s.despesas, s.receitas)));
@@ -166,12 +175,90 @@ async function visao(v) {
       <div class="card"><h3>Por status</h3>${r.porStatus.length ? r.porStatus.map((s) => `<div class="row sp" style="padding:5px 0"><span class="badge ${s.status === 'Em aberto' ? 'Aberto' : s.status}">${s.status}</span><span class="num">${brl(s.total)} <span class="muted small">(${s.quantidade})</span></span></div>`).join('') : '<div class="empty">Sem despesas neste mês</div>'}</div>
     </div>
     <div class="grid g2" style="margin-top:14px">
+      <div class="card"><div class="row sp"><h3>Para onde vai o dinheiro <span class="small muted">por modalidade</span></h3><span class="small muted">${brl(md.totalDespesas)}</span></div>
+        ${md.despesas.length ? md.despesas.slice(0, 9).map((m) => `<div class="mrow"><span class="mico" style="--c:${esc(m.cor)}" aria-hidden="true">${m.icone}</span>
+          <div class="mbody"><div class="row sp"><b>${esc(m.nome)}</b><span class="num">${brl(m.total)}</span></div>
+          <div class="bar"><span style="width:${m.pct}%;background:${esc(m.cor)}"></span></div>
+          <div class="small muted">${m.pct}% · ${m.quantidade} lanç.${m.variacaoPct != null ? ` · <span class="${m.variacaoPct > 10 ? 'bad' : m.variacaoPct < -10 ? 'ok' : ''}">${m.variacaoPct > 0 ? '▲' : '▼'} ${Math.abs(m.variacaoPct)}% vs mês anterior</span>` : ''}</div></div></div>`).join('') : '<div class="empty">Sem despesas neste mês</div>'}</div>
+      <div class="card"><div class="row sp"><h3>💡 Insights do mês</h3><button class="btn sm" data-act="nav" data-v="insights">Ver todos</button></div>
+        ${ins.itens.length ? ins.itens.slice(0, 4).map((i) => `<div class="ins ${i.tipo}"><i aria-hidden="true">${i.icone}</i><div><b>${esc(i.titulo)}</b><div class="small muted">${esc(i.texto)}</div></div></div>`).join('') : '<div class="empty">Lance despesas e receitas para ver análises</div>'}
+        ${ins.economiaPotencial ? `<p class="small" style="margin:8px 0 0">Economia potencial estimada: <b class="ok num">${brl(ins.economiaPotencial)}</b>/mês</p>` : ''}</div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
       <div class="card"><h3>Despesas por categoria</h3>${r.porCategoria.map((c) => `<div class="cat"><span>${esc(c.categoria)}</span><div class="bar"><span style="width:${(c.total / tot) * 100}%"></span></div><span class="num r">${brl(c.total)}</span></div>`).join('') || '<div class="empty">Nada por aqui</div>'}</div>
       <div class="card"><h3>Maiores despesas</h3>${r.maiores.map((e) => `<div class="row sp" style="padding:5px 0"><span>${esc(e.descricao)}</span><span class="num">${brl(e.valor)}</span></div>`).join('') || '<div class="empty">Nada por aqui</div>'}</div>
     </div>
     <div class="grid g2" style="margin-top:14px">
       <div class="card"><h3 class="${r.vencidas.length ? 'bad' : ''}">Contas vencidas (${r.vencidas.length})</h3>${lista(r.vencidas, 'Nenhuma conta vencida 🎉')}</div>
       <div class="card"><h3>Próximas a vencer (15 dias)</h3>${lista(r.proximas, 'Nada vencendo nos próximos dias')}</div>
+    </div>`;
+}
+
+// ---------- Investimentos ----------
+const pctf = (n) => (n == null ? '—' : `${Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%`);
+async function investimentos(v) {
+  const d = await api('GET', '/investimentos');
+  const tx = d.taxas || {};
+  const spark = (() => {
+    const e = d.evolucao; if (e.length < 2) return '<p class="small muted">O gráfico de evolução aparece depois de alguns dias de sincronização (guardamos o saldo de cada dia).</p>';
+    const mx = Math.max(...e.map((x) => x.total)), mn = Math.min(...e.map((x) => x.total)), span = mx - mn || 1;
+    const pts = e.map((x, i) => `${(i / (e.length - 1)) * 380 + 10},${100 - ((x.total - mn) / span) * 80}`).join(' ');
+    return `<svg class="chart" viewBox="0 0 400 120" role="img" aria-label="Evolução do total investido"><polyline points="${pts}" fill="none" stroke="var(--brand)" stroke-width="2.5" stroke-linejoin="round"/><text x="10" y="116">${fdate(e[0].data)}</text><text x="390" y="116" text-anchor="end">${fdate(e[e.length - 1].data)}</text></svg>`;
+  })();
+  v.innerHTML = `<div class="top"><h1>Investimentos</h1><button class="btn" data-act="nav" data-v="bancos">Atualizar nos Bancos</button></div>
+    <div class="grid g4">
+      <div class="card kpi"><div class="label">Total guardado</div><div class="value num">${brl(d.total)}</div><div class="small muted">cofrinhos, investimentos e poupança</div></div>
+      <div class="card kpi"><div class="label">Rendimento estimado/mês</div><div class="value num ok">${d.rendimentoMensalEstimado == null ? '—' : brl(d.rendimentoMensalEstimado)}</div><div class="small muted">usando o % do CDI de cada item</div></div>
+      <div class="card kpi"><div class="label">CDI (a.a.)</div><div class="value num">${pctf(tx.cdi?.valor)}</div><div class="small muted">${tx.cdi ? `em ${esc(tx.cdi.data)}` : 'indisponível agora'}</div></div>
+      <div class="card kpi"><div class="label">Selic meta · IPCA 12m</div><div class="value num">${pctf(tx.selic?.valor)} · ${pctf(tx.ipca12?.valor)}</div><div class="small muted">Banco Central</div></div>
+    </div>
+    <div class="grid g3" style="margin-top:14px">
+      <div class="card tablewrap"><h3>Onde está o dinheiro guardado</h3>${d.itens.length ? `<table><thead><tr><th>Banco / produto</th><th class="r">Saldo</th><th class="r">% CDI</th><th class="r">Rende/mês</th><th class="r">Desde o 1º registro</th></tr></thead><tbody>
+        ${d.itens.map((i) => `<tr><td><b>${esc(i.nome)}</b><div class="small muted">${esc(i.banco || '')}${i.tipo ? ` · ${esc(i.tipo)}` : ''}${i.taxaInformada != null ? ` · taxa informada ${pctf(i.taxaInformada)}` : ''}</div></td><td class="r num">${brl(i.saldo)}</td>
+          <td class="r">${i.pctCdi == null ? '—' : `<button class="btn sm" data-act="cdi-pct" data-id="${i.id}" data-pct="${i.pctCdi}" title="${i.pctCdiDefinido ? 'Definido por você' : 'Assumido 100%; clique para ajustar'}">${i.pctCdi}%${i.pctCdiDefinido ? '' : '*'}</button>`}</td>
+          <td class="r num ok">${i.rendimentoMensalEstimado == null ? '—' : brl(i.rendimentoMensalEstimado)}</td>
+          <td class="r num ${i.variacao > 0 ? 'ok' : ''}">${i.variacao == null ? '—' : brl(i.variacao)}</td></tr>`).join('')}</tbody></table>
+        <p class="small muted">* % do CDI assumido em 100% — ajuste conforme o contrato do cofrinho/CDB. "Desde o 1º registro" inclui depósitos e saques, não só rendimento.</p>` : '<div class="empty">Nenhum investimento ou cofrinho encontrado. Se seu banco tem cofrinhos, confirme em Bancos que a conexão traz investimentos e sincronize.</div>'}</div>
+      <div class="card"><h3>Evolução do total</h3>${spark}</div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card tablewrap"><h3>O que rende mais <span class="small muted">(R$ 10.000 por 12 meses, líquido de IR)</span></h3>${d.comparativo.length ? `<table><thead><tr><th>Aplicação</th><th class="r">a.a.</th><th class="r">Ganho</th><th class="r">Ganho real*</th></tr></thead><tbody>
+        ${d.comparativo.map((c, i) => `<tr><td>${i === 0 ? '🏆 ' : ''}${esc(c.nome)}</td><td class="r num">${pctf(c.aa)}</td><td class="r num ok">${brl(c.ganho12m)}</td><td class="r num">${pctf(c.real)}</td></tr>`).join('')}</tbody></table>
+        <p class="small muted">Estimativa com as taxas do Banco Central e IR de 17,5% (361–720 dias). *Acima da inflação (IPCA 12m). As taxas reais variam por banco — não é recomendação de investimento.</p>` : '<div class="empty">Taxas do Banco Central indisponíveis no momento.</div>'}</div>
+      <div class="card" id="noticias"><div class="row sp"><h3>📰 Notícias de investimentos e economia</h3></div><p class="muted small">Carregando…</p></div>
+    </div>`;
+  loadNoticias();
+}
+async function loadNoticias() {
+  try { S.noticias = await api('GET', '/mercado/noticias'); } catch { S.noticias = { itens: [], fontesOk: 0, fontes: 0 }; }
+  renderNoticias();
+}
+function renderNoticias() {
+  const box = $('#noticias'); if (!box) return;
+  const n = S.noticias || { itens: [] }, f = S.noticiaFiltro || 'todas';
+  const filtros = [['todas', 'Todas'], ['investimentos', 'Investimentos'], ['pf', 'Pessoa física'], ['pj', 'Empresa (PJ)']];
+  const itens = n.itens.filter((i) => f === 'todas' || i.tags.includes(f)).slice(0, 12);
+  const ago = (iso) => { if (!iso) return ''; const h = Math.round((Date.now() - new Date(iso)) / 36e5); return h < 1 ? 'agora' : h < 24 ? `há ${h} h` : `há ${Math.round(h / 24)} d`; };
+  box.innerHTML = `<div class="row sp"><h3>📰 Notícias de investimentos e economia</h3><span class="small muted">${n.fontesOk}/${n.fontes} fontes</span></div>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">${filtros.map(([k, l]) => `<button class="btn sm ${f === k ? 'primary' : ''}" data-act="noticia-filtro" data-f="${k}">${l}</button>`).join('')}</div>
+    ${itens.length ? `<div class="news scroll">${itens.map((i) => `<a class="newsitem" href="${esc(i.link)}" target="_blank" rel="noopener noreferrer"><b>${esc(i.titulo)}</b><span class="small muted">${esc(i.fonte)} · ${ago(i.data)}${i.tags.map((t) => ` · <span class="badge">${t === 'pf' ? 'PF' : t === 'pj' ? 'PJ' : 'invest.'}</span>`).join('')}</span></a>`).join('')}</div>` : `<div class="empty">${n.fontesOk ? 'Nenhuma notícia neste filtro.' : 'Não foi possível carregar as notícias agora. Tente novamente mais tarde.'}</div>`}`;
+}
+
+// ---------- Insights ----------
+async function insights(v) {
+  await loadMods();
+  const [i, md] = await Promise.all([api('GET', `/insights?mes=${S.mes}`), api('GET', `/modalidades/resumo?mes=${S.mes}`)]);
+  const grupos = [['alerta', '🚨 Atenção'], ['dica', '💡 Onde economizar'], ['ok', '✅ Indo bem']];
+  v.innerHTML = `${monthBar('Insights', '<button class="btn primary" data-act="nav" data-v="consultor">Pedir análise ao Consultor IA</button>')}
+    <div class="grid g4"><div class="card kpi"><div class="label">Receitas</div><div class="value num ok">${brl(i.totalReceitas)}</div></div>
+      <div class="card kpi"><div class="label">Despesas</div><div class="value num">${brl(i.totalDespesas)}</div></div>
+      <div class="card kpi"><div class="label">Sobra do mês</div><div class="value num ${i.totalReceitas - i.totalDespesas < 0 ? 'bad' : 'ok'}">${brl(i.totalReceitas - i.totalDespesas)}</div></div>
+      <div class="card kpi"><div class="label">Economia potencial</div><div class="value num ok">${brl(i.economiaPotencial)}</div><div class="small muted">por mês, estimada</div></div></div>
+    <div class="grid g2" style="margin-top:14px">
+      <div>${grupos.map(([t, l]) => { const arr = i.itens.filter((x) => x.tipo === t); return arr.length ? `<div class="card" style="margin-bottom:14px"><h3>${l}</h3>${arr.map((x) => `<div class="ins ${x.tipo}"><i aria-hidden="true">${x.icone}</i><div><b>${esc(x.titulo)}</b><div class="small muted">${esc(x.texto)}</div></div></div>`).join('')}</div>` : ''; }).join('') || '<div class="card"><div class="empty">Sem dados suficientes neste mês. Lance despesas/receitas ou sincronize os bancos.</div></div>'}</div>
+      <div class="card"><h3>Despesas por modalidade vs mês anterior</h3>${md.despesas.map((m) => `<div class="mrow"><span class="mico" style="--c:${esc(m.cor)}" aria-hidden="true">${m.icone}</span><div class="mbody"><div class="row sp"><b>${esc(m.nome)}</b><span class="num">${brl(m.total)} <span class="small muted">(antes ${brl(m.anterior)})</span></span></div>
+        <div class="bar"><span style="width:${m.pct}%;background:${esc(m.cor)}"></span></div></div></div>`).join('') || '<div class="empty">Sem despesas</div>'}
+        ${md.receitas.length ? `<h3 style="margin-top:16px">Entradas por modalidade</h3>${md.receitas.map((m) => `<div class="mrow"><span class="mico" style="--c:${esc(m.cor)}" aria-hidden="true">${m.icone}</span><div class="mbody"><div class="row sp"><b>${esc(m.nome)}</b><span class="num ok">${brl(m.total)}</span></div></div></div>`).join('')}` : ''}</div>
     </div>`;
 }
 
@@ -186,6 +273,7 @@ async function despesas(v) {
   const f = S.filtros;
   const qs = new URLSearchParams({ mes: S.mes, ...(f.q && { q: f.q }), ...(f.status && { status: f.status }), ...(f.categoria && { categoria: f.categoria }) });
   const list = await api('GET', `/despesas?${qs}`);
+  await loadModMap();
   const total = list.reduce((s, e) => s + e.valor, 0);
   v.innerHTML = `${monthBar('Despesas', '<button class="btn primary" data-act="nova-desp">+ Nova despesa</button>')}
     <div class="row filters" style="margin-bottom:12px"><input type="search" id="fq" placeholder="Buscar…" value="${esc(f.q)}" aria-label="Buscar">
@@ -193,7 +281,7 @@ async function despesas(v) {
       <select id="fc" aria-label="Categoria"><option value="">Todas as categorias</option>${S.cats.map((c) => `<option ${f.categoria === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
       <span class="muted small" style="margin-left:auto">${list.length} itens · <b class="num">${brl(total)}</b></span></div>
     <div class="card tablewrap">${list.length ? `<table><thead><tr><th>Vencimento</th><th>Descrição</th><th>Categoria</th><th class="r">Valor</th><th>Status</th><th></th></tr></thead><tbody>
-    ${list.map((e) => `<tr><td class="num">${fdate(e.vencimento)}</td><td>${esc(e.descricao)}${e.origem !== 'manual' && e.origem !== 'migracao' ? ` <span class="badge" title="Origem">${esc(e.origem)}</span>` : ''}${e.conciliada ? ' <span class="badge ok" title="Conciliada com o banco">✓ banco</span>' : ''}</td>
+    ${list.map((e) => `<tr><td class="num">${fdate(e.vencimento)}</td><td>${chip(S.modMap.despesas[e.id], `data-act="mod" data-tipo="despesa" data-id="${e.id}" role="button" tabindex="0"`)} ${esc(e.descricao)}${e.origem !== 'manual' && e.origem !== 'migracao' ? ` <span class="badge" title="Origem">${esc(e.origem)}</span>` : ''}${e.conciliada ? ' <span class="badge ok" title="Conciliada com o banco">✓ banco</span>' : ''}</td>
       <td>${esc(e.categoria)}</td><td class="r num">${brl(e.valor)}</td><td><span class="badge ${e.statusExibido === 'Em aberto' ? 'Aberto' : e.statusExibido}">${e.statusExibido}</span>${e.pagoEm ? `<div class="small muted">${fdate(e.pagoEm)}</div>` : ''}</td>
       <td class="act">${e.status === 'Pago' ? `<button class="btn sm" data-act="reabrir" data-id="${e.id}">Reabrir</button>` : `<button class="btn sm" data-act="pagar" data-id="${e.id}">Dar baixa</button>`}
         <button class="btn sm" data-act="edit-desp" data-id="${e.id}">Editar</button> <button class="btn sm danger" data-act="del-desp" data-id="${e.id}" aria-label="Excluir">✕</button></td></tr>`).join('')}
@@ -211,11 +299,12 @@ const salvarDesp = (id) => async (d) => {
 // ---------- Receitas ----------
 async function receitas(v) {
   const list = await api('GET', `/receitas?mes=${S.mes}`);
+  await loadModMap();
   const total = list.reduce((s, e) => s + e.valor, 0);
   v.innerHTML = `${monthBar('Receitas', '<button class="btn primary" data-act="nova-rec">+ Nova receita</button>')}
     <p class="muted small">Transferências entre as contas do casal não entram aqui (são movimentação interna). Total do mês: <b class="num">${brl(total)}</b></p>
     <div class="card tablewrap">${list.length ? `<table><thead><tr><th>Data</th><th>Descrição</th><th class="r">Valor</th><th></th></tr></thead><tbody>${list.map((e) => `<tr><td class="num">${fdate(e.data)}</td>
-      <td>${esc(e.descricao)}${e.origem === 'banco' ? ' <span class="badge ok">banco</span>' : ''}${e.conciliada && e.origem !== 'banco' ? ' <span class="badge ok">✓ banco</span>' : ''}</td><td class="r num ok">${brl(e.valor)}</td>
+      <td>${chip(S.modMap.receitas[e.id], `data-act="mod" data-tipo="receita" data-id="${e.id}" role="button" tabindex="0"`)} ${esc(e.descricao)}${e.origem === 'banco' ? ' <span class="badge ok">banco</span>' : ''}${e.conciliada && e.origem !== 'banco' ? ' <span class="badge ok">✓ banco</span>' : ''}</td><td class="r num ok">${brl(e.valor)}</td>
       <td class="act"><button class="btn sm" data-act="edit-rec" data-id="${e.id}">Editar</button> <button class="btn sm danger" data-act="del-rec" data-id="${e.id}" aria-label="Excluir">✕</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nenhuma receita neste mês.</div>'}</div>`;
   S._list = Object.fromEntries(list.map((e) => [e.id, e]));
 }
@@ -267,7 +356,7 @@ async function bancos(v) {
       <li>Aqui, cadastre o par de credenciais abaixo. Ele é validado, cifrado (AES-256-GCM) no servidor e <b>nunca volta ao navegador</b>.</li>
       <li>Para cada banco conectado, adicione o <b>ID do item</b> (UUID). A sincronização roda sozinha a cada 24 h.</li></ol>
       <button class="btn" data-act="nova-conn">+ Adicionar credenciais da Pluggy</button></div>
-    <div class="card" style="margin-top:14px"><div class="row sp"><h3>Pessoas ignoradas <span class="small muted">não contam como receita nem despesa</span></h3><button class="btn sm" data-act="nova-pessoa">+ Pessoa</button></div>
+    <div class="card" style="margin-top:14px"><div class="row sp"><h3>Pessoas ignoradas <span class="small muted">não contam como receita nem despesa</span></h3><span><button class="btn sm" data-act="reclassificar" title="Marca como movimentação interna os resgates/aplicações de cofrinho já importados">Reaplicar regras ao histórico</button> <button class="btn sm" data-act="nova-pessoa">+ Pessoa</button></span></div>
       ${b.pessoas.length ? `<table><tbody>${b.pessoas.map((x) => `<tr><td>${esc(x.nome)}</td><td class="act"><button class="btn sm danger" data-act="del-pessoa" data-id="${x.id}" aria-label="Remover pessoa">✕</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted small">Ninguém na lista. Ex.: o nome da sua esposa, para não contar Pix entre vocês.</p>'}</div>
     ${b.conexoes.map((c) => `<div class="card" style="margin-top:14px"><div class="row sp"><h3>${esc(c.nome)} <span class="small muted">credenciais cifradas</span></h3>
       <span><button class="btn sm" data-act="connect" data-id="${c.id}">Conectar via Pluggy</button> <button class="btn sm" data-act="novo-item" data-id="${c.id}">+ Banco (ID manual)</button> <button class="btn sm danger" data-act="del-conn" data-id="${c.id}">Remover</button></span></div>
@@ -350,6 +439,11 @@ function renderAuth(app) {
 
 // ---------- ações ----------
 const A = {
+  mod: (el) => pickMod(el.dataset.tipo, Number(el.dataset.id)),
+  reclassificar: async () => { const r = await api('POST', '/bancos/reclassificar', {}); toast(`${r.reclassificadas} movimentação(ões) entre cofrinhos/aplicações deixaram de contar como receita/despesa.`); loadView(); },
+  'cdi-pct': (el) => formModal({ title: 'Quanto este investimento rende?', submit: 'Salvar', fields: [{ name: 'pctCdi', label: '% do CDI (ex.: 100, 105, 120)', type: 'number', step: '1', min: 0, required: true, default: el.dataset.pct }],
+    onSave: async (d) => { await api('PUT', `/investimentos/${el.dataset.id}`, { pctCdi: Number(d.pctCdi) }); loadView(); } }),
+  'noticia-filtro': (el) => { S.noticiaFiltro = el.dataset.f; renderNoticias(); },
   nav: (el) => { S.view = el.dataset.v; render(); },
   logout: async () => { await api('POST', '/auth/logout'); S.user = null; render(); },
   mes: (el) => { S.mes = shift(S.mes, Number(el.dataset.n)); loadView(); },

@@ -148,6 +148,16 @@ CREATE TABLE IF NOT EXISTS debt_analyses (
   pergunta TEXT, texto TEXT NOT NULL, fonte TEXT NOT NULL DEFAULT 'local',
   created_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
+ALTER TABLE regras ADD COLUMN IF NOT EXISTS modalidade TEXT;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS modalidade TEXT;
+ALTER TABLE incomes ADD COLUMN IF NOT EXISTS modalidade TEXT;
+ALTER TABLE bank_products ADD COLUMN IF NOT EXISTS meta TEXT;
+ALTER TABLE bank_products ADD COLUMN IF NOT EXISTS pct_cdi INTEGER;
+CREATE TABLE IF NOT EXISTS product_history (
+  id BIGSERIAL PRIMARY KEY, household_id BIGINT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  product_id BIGINT NOT NULL REFERENCES bank_products(id) ON DELETE CASCADE, data TEXT NOT NULL, balance_cents BIGINT NOT NULL,
+  UNIQUE (product_id, data)
+);
 CREATE TABLE IF NOT EXISTS audit_log (
   id BIGSERIAL PRIMARY KEY, household_id BIGINT, user_id BIGINT, acao TEXT NOT NULL, detalhe TEXT,
   created_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')

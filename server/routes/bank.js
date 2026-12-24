@@ -3,7 +3,8 @@ import { requireAuth, audit } from './auth.js';
 import { bad, HttpError, str, fromCents, descKey, today, addDays, normKey } from '../util.js';
 import { encrypt } from '../crypto.js';
 import { createPluggyClient } from '../pluggy.js';
-import { learnRule, reprocessTx, unlinkTx, loadPeople, matchesPerson, mapCategory, PESSOA_CAT } from '../sync.js';
+import { learnRule, reprocessTx, unlinkTx, loadPeople, matchesPerson, mapCategory, PESSOA_CAT, loadRules, findRule } from '../sync.js';
+import { INTERNAL_MOVE } from '../modalidades.js';
 import { signJob } from '../jobtoken.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -62,6 +63,15 @@ export default function bankRoutes(ctx) {
     await db.tx(async (tx) => { for (const t of cand) if (!matchesPerson(people, t.descricao)) {
       await reprocessTx(tx, hid(req), t.id, { classe: t.tipo === 'CREDIT' ? 'receita' : 'despesa', categoria: t.tipo === 'CREDIT' ? null : mapCategory(t.categoria_pluggy) }); n++; } });
     res.json({ ok: true, restauradas: n });
+  });
+
+  // Reaplica ao histórico a regra "movimentação entre cofrinhos/aplicações = interna" (não conta como receita/despesa).
+  r.post('/reclassificar', async (req, res) => {
+    const rules = await loadRules(db, hid(req));
+    const cand = await db.all(`SELECT t.id, t.descricao FROM bank_transactions t JOIN bank_accounts a ON a.id = t.account_id WHERE t.household_id = ? AND t.classe IN ('despesa','receita') AND a.type <> 'CREDIT'`, hid(req));
+    let n = 0;
+    await db.tx(async (tx) => { for (const t of cand) if (INTERNAL_MOVE.test(t.descricao) && !findRule(rules, descKey(t.descricao))) { await reprocessTx(tx, hid(req), t.id, { classe: 'interna', categoria: 'Movimentação entre cofrinhos/aplicações' }); n++; } });
+    res.json({ reclassificadas: n });
   });
 
   // Diagnóstico de duplicatas: grupos de transações idênticas (data, valor, tipo, descrição) e de quais contas/itens vêm.

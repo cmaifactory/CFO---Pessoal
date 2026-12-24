@@ -2,6 +2,7 @@
 import { decrypt } from './crypto.js';
 import { createPluggyClient } from './pluggy.js';
 import { today, addDays, daysBetween, descKey, overlap, toCents, normKey } from './util.js';
+import { INTERNAL_MOVE } from './modalidades.js';
 
 const PAGTO_FATURA = /(pag(amento|to)?\.?\s*(de\s*)?fatura|fatura\s*(do\s*)?cart|pgto\s*cart|pagto\s*cart|pagamento\s*cart)/i;
 const RUN_TTL_MS = 15 * 60e3; // trava de sincronização considerada órfã após 15 min
@@ -13,6 +14,12 @@ export function mapCategory(pluggyCat) {
   if (/(rent|alug|housing|moradia|utilit|telecom|internet|energy|energia|water|[aá]gua|educa|school|escola|insurance|seguro|loan|empr[eé]stimo|financ|tax|imposto|condom)/.test(c)) return 'Custo Fixo';
   if (/(card|cart[aã]o|credit card)/.test(c)) return 'Cartão';
   return 'Custo Variável';
+}
+
+// Campos do investimento que a Pluggy costuma informar (rentabilidade, tipo, emissor, vencimento).
+export function pickMeta(p) {
+  const keys = ['type', 'subtype', 'rate', 'rateType', 'fixedAnnualRate', 'annualRate', 'lastMonthRate', 'lastTwelveMonthsRate', 'issuer', 'dueDate', 'amountProfit', 'amountOriginal', 'issueDate'];
+  return Object.fromEntries(keys.filter((k) => p[k] != null).map((k) => [k, p[k]]));
 }
 
 export const loadRules = (db, hid) => db.all('SELECT pattern, categoria, classe FROM regras WHERE household_id = ?', hid);
@@ -42,6 +49,7 @@ export function classifyMem(rules, acct, t, people = []) {
   if (people.length && matchesPerson(people, t.descricao)) return { classe: 'ignorada', categoria: PESSOA_CAT, revisar: 0 };
   const rule = findRule(rules, descKey(t.descricao));
   const dflt = credit ? 'receita' : 'despesa';
+  if (!rule && INTERNAL_MOVE.test(t.descricao)) return { classe: 'interna', categoria: 'Movimentação entre cofrinhos/aplicações', revisar: 0 };
   if (rule) return { classe: rule.classe === 'interna' || rule.classe === 'ignorada' ? rule.classe : dflt, categoria: rule.categoria || mapCategory(t.categoria_pluggy), revisar: 0 };
   if (!credit && PAGTO_FATURA.test(t.descricao)) return { classe: 'despesa', categoria: 'Cartão', revisar: 0 };
   return { classe: dflt, categoria: credit ? null : mapCategory(t.categoria_pluggy), revisar: /transfer/i.test(t.categoria_pluggy || '') ? 1 : 0 };
@@ -313,9 +321,14 @@ export class Syncer {
       for (const [kind, list] of [['investimento', inv], ['emprestimo', loans]]) {
         for (const p of list) {
           const bal = p.balance ?? p.outstandingBalance ?? p.amount ?? null;
-          await db.run(`INSERT INTO bank_products (household_id, item_row_id, pluggy_id, kind, name, balance_cents, updated_at) VALUES (?,?,?,?,?,?,?)
-            ON CONFLICT (household_id, kind, pluggy_id) DO UPDATE SET name=EXCLUDED.name, balance_cents=EXCLUDED.balance_cents, updated_at=EXCLUDED.updated_at`,
-            hid, item.id, String(p.id || p.contractNumber || p.name), kind, String(p.name || p.productName || p.type || kind).slice(0, 120), bal == null ? null : toCents(bal), nowIso);
+          const meta = JSON.stringify(pickMeta(p));
+          await db.run(`INSERT INTO bank_products (household_id, item_row_id, pluggy_id, kind, name, balance_cents, updated_at, meta) VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT (household_id, kind, pluggy_id) DO UPDATE SET name=EXCLUDED.name, balance_cents=EXCLUDED.balance_cents, updated_at=EXCLUDED.updated_at, meta=EXCLUDED.meta`,
+            hid, item.id, String(p.id || p.contractNumber || p.name), kind, String(p.name || p.productName || p.type || kind).slice(0, 120), bal == null ? null : toCents(bal), nowIso, meta);
+          if (kind === 'investimento' && bal != null) { // histórico diário do saldo (rendimento realizado)
+            const row = await db.get('SELECT id FROM bank_products WHERE household_id = ? AND kind = ? AND pluggy_id = ?', hid, kind, String(p.id || p.contractNumber || p.name));
+            await db.run(`INSERT INTO product_history (household_id, product_id, data, balance_cents) VALUES (?,?,?,?) ON CONFLICT (product_id, data) DO UPDATE SET balance_cents = EXCLUDED.balance_cents`, hid, row.id, hoje, toCents(bal));
+          }
         }
       }
       await db.run('UPDATE pluggy_items SET last_sync_at=?, last_error=NULL WHERE id=?', nowIso, item.id);

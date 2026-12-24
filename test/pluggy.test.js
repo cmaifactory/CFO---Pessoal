@@ -247,12 +247,12 @@ test('Pessoas ignoradas: Pix com a esposa não entra como receita nem despesa (r
   fake.state.accounts[ITEM6] = [{ id: 'pes-1', type: 'BANK', subtype: 'CHECKING_ACCOUNT', name: 'pessoa', balance: 1, number: '22-2' }];
   const d = addDays(T, -4);
   const tx = (id, amount, desc, type) => ({ id, date: d + 'T12:00:00Z', amount, description: desc, type, status: 'POSTED' });
-  fake.state.transactions['pes-1'] = [tx('p1', -123.45, 'Pix enviado Maria Fulana de Tal', 'DEBIT'), tx('p2', 321.09, 'Pix recebido Maria Fulana de Tal', 'CREDIT'), tx('p3', -9.99, 'PADARIA PESSOA', 'DEBIT')];
+  fake.state.transactions['pes-1'] = [tx('p1', -123.45, 'Pix enviado Maria Fulana de Tal', 'DEBIT'), tx('p2', 321.09, 'Pix recebido Maria Fulana de Tal', 'CREDIT'), tx('p3', -7.31, 'ZXQWV COMERCIO', 'DEBIT')];
   const conn = (await C.get('/api/bancos')).body.conexoes[0];
   const it = await C.post(`/api/bancos/conexoes/${conn.id}/itens`, { itemId: ITEM6, nome: 'Pessoa' });
   await C.post('/api/bancos/sincronizar', { itemId: it.body.id });
   const mes = d.slice(0, 7);
-  const desp = async () => (await C.get('/api/despesas?mes=' + mes)).body.filter((x) => /MARIA FULANA|PADARIA PESSOA/i.test(x.descricao)).length;
+  const desp = async () => (await C.get('/api/despesas?mes=' + mes)).body.filter((x) => /MARIA FULANA|ZXQWV COMERCIO/i.test(x.descricao)).length;
   const rec = async () => (await C.get('/api/receitas?mes=' + mes)).body.filter((x) => /MARIA FULANA/i.test(x.descricao)).length;
   assert.equal(await desp(), 2); assert.equal(await rec(), 1);
   const add = await C.post('/api/bancos/pessoas', { nome: 'Maria Fulana' });
@@ -265,4 +265,30 @@ test('Pessoas ignoradas: Pix com a esposa não entra como receita nem despesa (r
   const del = await C.del(`/api/bancos/pessoas/${add.body.id}`);
   assert.equal(del.status, 200);
   assert.equal(await desp(), 3); assert.equal(await rec(), 1); // volta tudo ao normal
+});
+
+test('Modalidades, insights, investimentos e mercado respondem; correção de modalidade é aprendida', async () => {
+  const mods = await C.get('/api/modalidades');
+  assert.equal(mods.status, 200);
+  assert.ok(mods.body.find((m) => m.id === 'alimentacao' && m.icone));
+  await C.post('/api/despesas', { descricao: 'IFOOD *PEDIDO 123', valor: 45.9, vencimento: today(), pago: true });
+  await C.post('/api/despesas', { descricao: 'ENEL DISTRIBUICAO', valor: 210, vencimento: today() });
+  const mes = today().slice(0, 7);
+  const mapa = (await C.get('/api/modalidades/mapa?mes=' + mes)).body;
+  const lista = (await C.get('/api/despesas?mes=' + mes)).body;
+  const ifood = lista.find((d) => /IFOOD/.test(d.descricao)), enel = lista.find((d) => /ENEL/.test(d.descricao));
+  assert.equal(mapa.despesas[ifood.id], 'alimentacao');
+  assert.equal(mapa.despesas[enel.id], 'consumo');
+  const def = await C.post('/api/modalidades/definir', { id: ifood.id, tipo: 'despesa', modalidade: 'lazer' });
+  assert.equal(def.status, 200);
+  assert.equal((await C.get('/api/modalidades/mapa?mes=' + mes)).body.despesas[ifood.id], 'lazer');
+  const resumo = (await C.get('/api/modalidades/resumo?mes=' + mes)).body;
+  assert.ok(resumo.despesas.some((m) => m.id === 'consumo' && m.total >= 210));
+  const ins = await C.get('/api/insights?mes=' + mes);
+  assert.equal(ins.status, 200); assert.ok(Array.isArray(ins.body.itens));
+  const inv = await C.get('/api/investimentos');
+  assert.equal(inv.status, 200); assert.ok(Array.isArray(inv.body.itens));
+  const news = await C.get('/api/mercado/noticias');
+  assert.equal(news.status, 200); assert.ok(Array.isArray(news.body.itens));
+  assert.equal((await C.post('/api/bancos/reclassificar', {})).status, 200);
 });
