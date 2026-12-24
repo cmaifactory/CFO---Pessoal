@@ -4,6 +4,7 @@ import { requireAuth } from './auth.js';
 import { bad, HttpError, str, fromCents, today, addMonths, isMonth, descKey } from '../util.js';
 import { MODALIDADES, MOD_POR_ID, publicMods, classificarModalidade, carregarRegrasModalidade, aprenderModalidade } from '../modalidades.js';
 import { getTaxas, getNoticias, comparativo } from '../mercado.js';
+import { INTERNAL_MOVE } from '../modalidades.js';
 import { recorrencias } from './bank.js';
 
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
@@ -137,11 +138,25 @@ export default function insightsRoutes(ctx) {
     const cdi = taxas?.cdi?.valor ?? null;
     const prods = await db.all(`SELECT p.*, i.connector_name banco FROM bank_products p JOIN pluggy_items i ON i.id = p.item_row_id WHERE p.household_id = ? AND p.kind = 'investimento' ORDER BY p.balance_cents DESC`, h);
     const poup = await db.all(`SELECT a.id, a.name, a.balance_cents, a.updated_at, i.connector_name banco FROM bank_accounts a JOIN pluggy_items i ON i.id = a.item_row_id WHERE a.household_id = ? AND a.subtype = 'SAVINGS_ACCOUNT'`, h);
+    // Cofrinhos que a Pluggy não informa com saldo (vêm zerados ou nem vêm): estimativa pelas movimentações.
+    const movs = await db.all(`SELECT DISTINCT t.data, t.descricao, t.valor_cents, t.tipo, i.connector_name banco FROM bank_transactions t JOIN bank_accounts a ON a.id = t.account_id JOIN pluggy_items i ON i.id = a.item_row_id WHERE t.household_id = ? AND a.type <> 'CREDIT'`, h);
+    const cof = new Map();
+    for (const m of movs) {
+      const k = descKey(m.descricao);
+      const dir = /\b(RETIRAD|RESGATE)/.test(k) ? 'out' : /\b(RESERVAD|APLICA|GUARDAD)/.test(k) || /COFRINHO.*(DEPOSITO|APORTE)/.test(k) ? 'in' : /^RENDIMENTO/.test(k) ? 'rend' : null;
+      if (!dir || (dir !== 'rend' && !INTERNAL_MOVE.test(m.descricao))) continue;
+      const x = cof.get(m.banco) || { banco: m.banco, aplicado: 0, resgatado: 0, rendimentos: 0, desde: m.data, qtd: 0 };
+      const c = Number(m.valor_cents);
+      if (dir === 'in') x.aplicado += c; else if (dir === 'out') x.resgatado += c; else x.rendimentos += c;
+      if (m.data < x.desde) x.desde = m.data; x.qtd++;
+      cof.set(m.banco, x);
+    }
+    const cofrinhosEstimados = [...cof.values()].map((x) => ({ banco: x.banco, aplicado: fromCents(x.aplicado), resgatado: fromCents(x.resgatado), rendimentos: fromCents(x.rendimentos), saldoEstimado: fromCents(x.aplicado - x.resgatado + x.rendimentos), desde: x.desde, movimentacoes: x.qtd }));
     const hist = await db.all('SELECT product_id, data, balance_cents FROM product_history WHERE household_id = ? ORDER BY data', h);
     const porProd = new Map();
     for (const x of hist) { if (!porProd.has(x.product_id)) porProd.set(x.product_id, []); porProd.get(x.product_id).push(x); }
     const mensal = (cents, p) => (cdi == null ? null : fromCents(Math.round(cents * (p / 100) * (Math.pow(1 + cdi / 100, 1 / 12) - 1))));
-    const itens = prods.map((p) => {
+    const itens = prods.filter((p) => Number(p.balance_cents || 0) > 0).map((p) => {
       let meta = {}; try { meta = JSON.parse(p.meta || '{}'); } catch { /* ignore */ }
       const hs = porProd.get(p.id) || [];
       const pctCdi = p.pct_cdi ?? 100;
@@ -153,7 +168,7 @@ export default function insightsRoutes(ctx) {
     const totalHist = new Map();
     for (const x of hist) totalHist.set(x.data, (totalHist.get(x.data) || 0) + Number(x.balance_cents));
     res.json({
-      itens: [...itens, ...poupanca], total: itens.reduce((s, x) => s + x.saldo, 0) + poupanca.reduce((s, x) => s + x.saldo, 0),
+      itens: [...itens, ...poupanca.filter((x) => x.saldo > 0)], cofrinhosEstimados, total: itens.reduce((s, x) => s + x.saldo, 0) + poupanca.reduce((s, x) => s + x.saldo, 0) + cofrinhosEstimados.reduce((s, x) => s + Math.max(0, x.saldoEstimado), 0),
       rendimentoMensalEstimado: cdi == null ? null : itens.reduce((s, x) => s + (x.rendimentoMensalEstimado || 0), 0),
       evolucao: [...totalHist].map(([data, c]) => ({ data, total: fromCents(c) })), taxas, comparativo: comparativo(taxas),
     });
