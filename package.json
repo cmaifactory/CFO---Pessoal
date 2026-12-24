@@ -17,6 +17,7 @@
   "dependencies": {
     "express": "^5.1.0",
     "pg": "^8.23.1",
+    "read-excel-file": "^9.3.32",
     "serverless-http": "^4.0.0"
   },
   "devDependencies": {

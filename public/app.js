@@ -194,6 +194,58 @@ async function visao(v) {
     </div>`;
 }
 
+// ---------- Importar boletos (DDA) ----------
+const toBase64 = (buf) => { let s = ''; const b = new Uint8Array(buf); for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
+function boletosModal() {
+  const dlg = $('#modal');
+  dlg.style.width = 'min(900px, 96vw)';
+  dlg.onclose = () => { dlg.style.width = ''; };
+  const passo1 = () => {
+    dlg.innerHTML = `<form class="form" method="dialog"><h2>Importar boletos do DDA</h2>
+      <p class="small muted">Envie a planilha (.xlsx), CSV ou TXT exportado do DDA do banco — ou cole a lista. O CFO lê o <b>dia</b> do vencimento no documento e coloca todos no <b>mês que você escolher</b>.</p>
+      <label>Mês dos boletos<input type="month" name="mes" required value="${hoje().slice(0, 7)}"></label>
+      <label>Arquivo (.xlsx, .csv, .txt)<input type="file" name="arq" accept=".xlsx,.csv,.txt,.tsv"></label>
+      <label>…ou cole aqui (um boleto por linha: vencimento, beneficiário e valor)<textarea name="texto" rows="4" placeholder="15/12/2026  ENEL DISTRIBUICAO  R$ 312,45"></textarea></label>
+      <div class="row sp"><button type="button" class="btn" value="cancel">Cancelar</button><button class="btn primary" id="blread">Ler documento</button></div></form>`;
+    $('[value=cancel]', dlg).onclick = () => dlg.close();
+    $('form', dlg).onsubmit = guard(async (e) => {
+      e.preventDefault();
+      const f = e.target.elements, mes = f.mes.value, arq = f.arq.files[0];
+      if (!arq && !f.texto.value.trim()) throw new Error('Escolha um arquivo ou cole a lista de boletos.');
+      $('#blread').disabled = true;
+      try {
+        const body = arq ? { mes, nome: arq.name, dados: toBase64(await arq.arrayBuffer()) } : { mes, texto: f.texto.value };
+        passo2(await api('POST', '/boletos/previa', body));
+      } finally { const b = $('#blread'); if (b) b.disabled = false; }
+    });
+  };
+  const passo2 = (p) => {
+    dlg.innerHTML = `<form class="form" method="dialog"><h2>Conferir boletos de ${mlabel(p.mes)}</h2>
+      ${p.itens.length ? `<p class="small muted">Confira, ajuste o que precisar e desmarque o que não quer importar. Itens marcados como <b>já existe</b> começam desmarcados.</p>
+      <div class="tablewrap" style="max-height:50vh;overflow:auto"><table><thead><tr><th></th><th>Beneficiário</th><th>Vencimento</th><th class="r">Valor (R$)</th></tr></thead><tbody>
+      ${p.itens.map((i, n) => `<tr data-n="${n}"><td><input type="checkbox" class="bl-ok" ${i.duplicado ? '' : 'checked'} style="width:auto" aria-label="Importar"></td>
+        <td><input class="bl-desc" value="${esc(i.descricao)}">${i.duplicado ? '<div class="small bad">já existe neste mês</div>' : ''}${i.aviso ? `<div class="small muted">${esc(i.aviso)}</div>` : ''}</td>
+        <td><input type="date" class="bl-venc" min="${p.mes}-01" max="${p.mes}-31" value="${esc(i.vencimento || '')}" ${i.vencimento ? '' : 'required'}></td>
+        <td class="r"><input type="number" step="0.01" min="0" class="bl-val" value="${i.valor}" style="text-align:right"></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Não encontrei boletos nesse documento. Confira se ele tem colunas de beneficiário, vencimento e valor.</div>'}
+      ${p.ignoradas.length ? `<details class="small muted"><summary>${p.ignoradas.length} linha(s) ignorada(s)</summary>${p.ignoradas.map((l) => `<div>${esc(l)}</div>`).join('')}</details>` : ''}
+      <div class="row sp"><button type="button" class="btn" id="blback">Voltar</button>${p.itens.length ? '<button class="btn primary" id="blgo">Importar selecionados</button>' : ''}</div></form>`;
+    $('#blback').onclick = passo1;
+    $('form', dlg).onsubmit = guard(async (e) => {
+      e.preventDefault();
+      const itens = [...dlg.querySelectorAll('tbody tr')].filter((tr) => $('.bl-ok', tr).checked).map((tr) => ({ descricao: $('.bl-desc', tr).value, vencimento: $('.bl-venc', tr).value, valor: Number($('.bl-val', tr).value) }));
+      if (!itens.length) throw new Error('Nenhum boleto selecionado.');
+      $('#blgo').disabled = true;
+      try {
+        const r = await api('POST', '/boletos/importar', { mes: p.mes, itens });
+        toast(`${r.criados} boleto(s) importado(s)${r.repetidos ? `, ${r.repetidos} já existia(m)` : ''}`);
+        S.mes = p.mes; dlg.close(); loadView();
+      } finally { const b = $('#blgo'); if (b) b.disabled = false; }
+    });
+  };
+  passo1();
+  dlg.showModal();
+}
+
 // ---------- Contas a pagar (mês atual: vencidas no mês + a vencer até o fim do mês) ----------
 async function pagar(v) {
   const h = hoje(), mes = h.slice(0, 7);
@@ -204,10 +256,10 @@ async function pagar(v) {
   const dias = (d) => Math.round((new Date(d + 'T12:00:00Z') - new Date(h + 'T12:00:00Z')) / 864e5);
   S._list = Object.fromEntries(abertas.map((e) => [e.id, e]));
   const linha = (e, venc) => `<tr><td class="num">${fdate(e.vencimento)}<div class="small ${venc ? 'bad' : 'muted'}">${venc ? `venceu há ${-dias(e.vencimento)} dia(s)` : dias(e.vencimento) === 0 ? 'vence hoje' : `em ${dias(e.vencimento)} dia(s)`}</div></td>
-    <td>${esc(e.descricao)}${e.origem === 'fatura' ? ' <span class="badge">fatura</span>' : e.origem === 'banco' ? ' <span class="badge">banco</span>' : ''}<div class="small muted">${esc(e.categoria)}</div></td><td class="r num"><b>${brl(e.valor)}</b></td>
+    <td>${esc(e.descricao)}${e.origem === 'boleto' ? ' <span class="badge">boleto</span>' : e.origem === 'fatura' ? ' <span class="badge">fatura</span>' : e.origem === 'banco' ? ' <span class="badge">banco</span>' : ''}<div class="small muted">${esc(e.categoria)}</div></td><td class="r num"><b>${brl(e.valor)}</b></td>
     <td class="act"><button class="btn sm" data-act="pagar" data-id="${e.id}">Dar baixa</button> <button class="btn sm" data-act="edit-desp" data-id="${e.id}">Editar</button></td></tr>`;
   const tabela = (l, venc) => `<table><thead><tr><th>Vencimento</th><th>Conta</th><th class="r">Valor</th><th></th></tr></thead><tbody>${l.map((e) => linha(e, venc)).join('')}</tbody></table>`;
-  v.innerHTML = `<div class="top"><h1>Contas a pagar <span class="small muted">${mlabel(mes)}</span></h1><button class="btn primary" data-act="nova-desp">+ Nova conta</button></div>
+  v.innerHTML = `<div class="top"><h1>Contas a pagar <span class="small muted">${mlabel(mes)}</span></h1><span><button class="btn" data-act="boletos-import">⬆ Importar boletos (DDA)</button> <button class="btn primary" data-act="nova-desp">+ Nova conta</button></span></div>
     <div class="grid g4">
       <div class="card kpi"><div class="label">Total em aberto no mês</div><div class="value num">${brl(soma(abertas))}</div><div class="small muted">${abertas.length} conta(s)</div></div>
       <div class="card kpi"><div class="label">Vencidas no mês</div><div class="value num ${vencidas.length ? 'bad' : ''}">${brl(soma(vencidas))}</div><div class="small muted">${vencidas.length} conta(s) sem baixa</div></div>
@@ -216,7 +268,7 @@ async function pagar(v) {
     </div>
     <div class="card tablewrap" style="margin-top:14px"><h3 class="bad">⏰ Vencidas em ${mlabel(mes)} e não pagas</h3>${vencidas.length ? tabela(vencidas, true) : '<div class="empty">Nenhuma conta vencida sem baixa 🎉</div>'}</div>
     <div class="card tablewrap" style="margin-top:14px"><h3>📅 A vencer de ${fdate(h)} até o fim do mês</h3>${aVencer.length ? tabela(aVencer, false) : '<div class="empty">Nada a vencer no restante do mês</div>'}</div>
-    <p class="muted small" style="margin-top:14px">Mostra só o mês atual: o que venceu e ainda não foi pago, e o que ainda vai vencer. Na virada do mês a lista passa a mostrar o mês seguinte. Entram contas lançadas por você, faturas de cartão e contas importadas do banco. <b>DDA:</b> a Pluggy não fornece os boletos do DDA, então eles não entram automaticamente — lance o boleto em <b>+ Nova conta</b>.</p>`;
+    <p class="muted small" style="margin-top:14px">Mostra só o mês atual: o que venceu e ainda não foi pago, e o que ainda vai vencer. Na virada do mês a lista passa a mostrar o mês seguinte. Entram contas lançadas por você, faturas de cartão e contas importadas do banco. <b>DDA:</b> a Pluggy não fornece os boletos, então use <b>Importar boletos (DDA)</b> para subir a planilha do banco, ou <b>+ Nova conta</b> para um boleto avulso.</p>`;
 }
 
 // ---------- Cartões ----------
@@ -485,6 +537,7 @@ function renderAuth(app) {
 const A = {
   mod: (el) => pickMod(el.dataset.tipo, Number(el.dataset.id)),
   reclassificar: async () => { const r = await api('POST', '/bancos/reclassificar', {}); toast(`${r.reclassificadas} movimentação(ões) entre cofrinhos/aplicações deixaram de contar como receita/despesa.`); loadView(); },
+  'boletos-import': () => boletosModal(),
   'inv-add': () => invForm('', '', 100),
   'inv-edit': (el) => invForm(el.dataset.conta, el.dataset.saldo, el.dataset.pct),
   'inv-del': async (el) => { if (!confirm('Remover este valor guardado?')) return; await api('DELETE', `/investimentos-manual/${el.dataset.id}`); loadView(); },

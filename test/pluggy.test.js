@@ -350,3 +350,35 @@ test('Aba Cartões: fatura, limite, compras por modalidade', async () => {
     assert.equal(r.totalFaturas, 1433.71);
   } finally { await X.close(); }
 });
+
+test('Boletos (DDA): lê xlsx, csv e texto; mês escolhido pelo usuário, dia vem do documento', async () => {
+  const fs = await import('node:fs');
+  const { extrairBoletos, lerArquivo, lerTexto } = await import('../server/boletos.js');
+  const xl = extrairBoletos(await lerArquivo('dda.xlsx', fs.readFileSync(new URL('./fixtures/dda.xlsx', import.meta.url))), '2027-02');
+  assert.equal(xl.itens.length, 3);
+  const enel = xl.itens.find((i) => /ENEL/.test(i.descricao));
+  assert.equal(enel.valor, 312.45); assert.equal(enel.vencimento, '2027-02-28'); // dia 28 do documento, mês escolhido
+  assert.equal(xl.itens.find((i) => /ESCOLA/.test(i.descricao)).valor, 1250.9);
+  assert.equal(xl.itens.find((i) => /ESCOLA/.test(i.descricao)).vencimento, '2027-02-10');
+  const csv = extrairBoletos(lerTexto('Cedente;Vencimento;Valor\nNET CLARO;15/03/2026;129,90\nSABESP;31/03/2026;"88,10"\n'), '2026-02'); // fevereiro não tem dia 31
+  assert.deepEqual(csv.itens.map((i) => [i.vencimento, i.valor]), [['2026-02-15', 129.9], ['2026-02-28', 88.1]]);
+  assert.match(csv.itens[1].aviso, /ajustado/);
+  const txt = extrairBoletos(lerTexto('12/12/2026 ALUGUEL IMOBILIARIA R$ 2.500,00\n20/12/2026 INTERNET VIVO 99,90'), '2026-12');
+  assert.deepEqual(txt.itens.map((i) => [i.descricao, i.vencimento, i.valor]), [['ALUGUEL IMOBILIARIA', '2026-12-12', 2500], ['INTERNET VIVO', '2026-12-20', 99.9]]);
+});
+
+test('Boletos: prévia, importação em massa no mês escolhido e sem duplicar', async () => {
+  const mes = '2027-03';
+  const texto = 'Beneficiário;Vencimento;Valor\nENEL SP;07/03/2027;250,00\nCONDOMINIO;12/03/2027;900,00';
+  const prev = await C.post('/api/boletos/previa', { mes, texto });
+  assert.equal(prev.status, 200); assert.equal(prev.body.itens.length, 2);
+  const imp = await C.post('/api/boletos/importar', { mes, itens: prev.body.itens });
+  assert.equal(imp.status, 201); assert.equal(imp.body.criados, 2);
+  const lista = (await C.get('/api/despesas?mes=' + mes)).body;
+  assert.equal(lista.length, 2); assert.equal(lista[0].vencimento, '2027-03-07'); assert.equal(lista[0].origem, 'boleto');
+  const de_novo = await C.post('/api/boletos/importar', { mes, itens: prev.body.itens });
+  assert.equal(de_novo.body.criados, 0); assert.equal(de_novo.body.repetidos, 2);
+  assert.equal((await C.post('/api/boletos/previa', { mes, texto })).body.itens.every((i) => i.duplicado), true);
+  assert.equal((await C.post('/api/boletos/importar', { mes, itens: [{ descricao: 'X', valor: 10, vencimento: '2027-04-01' }] })).status, 400);
+  assert.equal((await C.post('/api/boletos/previa', { mes: 'abc', texto })).status, 400);
+});
