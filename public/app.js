@@ -207,13 +207,13 @@ async function investimentos(v) {
   })();
   v.innerHTML = `<div class="top"><h1>Investimentos</h1><button class="btn" data-act="nav" data-v="bancos">Atualizar nos Bancos</button></div>
     <div class="grid g4">
-      <div class="card kpi"><div class="label">Total guardado</div><div class="value num">${brl(d.total)}</div><div class="small muted">cofrinhos, investimentos e poupança</div></div>
+      <div class="card kpi"><div class="label">Total guardado</div><div class="value num">${brl(d.total)}</div><div class="small muted">${d.contasPendentes.length ? `⚠️ inclui estimativa de ${d.contasPendentes.length} conta(s) sem saldo informado — confirmado: ${brl(d.totalConfirmado)}` : 'todos os saldos informados por você ou pelo banco'}</div></div>
       <div class="card kpi"><div class="label">Rendimento estimado/mês</div><div class="value num ok">${d.rendimentoMensalEstimado == null ? '—' : brl(d.rendimentoMensalEstimado)}</div><div class="small muted">usando o % do CDI de cada item</div></div>
       <div class="card kpi"><div class="label">CDI (a.a.)</div><div class="value num">${pctf(tx.cdi?.valor)}</div><div class="small muted">${tx.cdi ? `em ${esc(tx.cdi.data)}` : 'indisponível agora'}</div></div>
       <div class="card kpi"><div class="label">Selic meta · IPCA 12m</div><div class="value num">${pctf(tx.selic?.valor)} · ${pctf(tx.ipca12?.valor)}</div><div class="small muted">Banco Central</div></div>
     </div>
     <div class="grid g3" style="margin-top:14px">
-      <div class="card tablewrap"><h3>Onde está o dinheiro guardado</h3>${d.itens.length ? `<table><thead><tr><th>Banco / produto</th><th class="r">Saldo</th><th class="r">% CDI</th><th class="r">Rende/mês</th><th class="r">Desde o 1º registro</th></tr></thead><tbody>
+      <div class="card tablewrap"><div class="row sp"><h3>Onde está o dinheiro guardado</h3><button class="btn sm" data-act="saldo-outra" data-contas="${esc(JSON.stringify(d.contasDisponiveis))}">+ Informar saldo de outra conta</button></div>${d.itens.length ? `<table><thead><tr><th>Banco / produto</th><th class="r">Saldo</th><th class="r">% CDI</th><th class="r">Rende/mês</th><th class="r">Desde o 1º registro</th></tr></thead><tbody>
         ${d.itens.map((i) => `<tr><td><b>${esc(i.nome)}</b><div class="small muted">${esc(i.banco || '')}${i.tipo ? ` · ${esc(i.tipo)}` : ''}${i.taxaInformada != null ? ` · taxa informada ${pctf(i.taxaInformada)}` : ''}</div></td><td class="r num">${brl(i.saldo)}</td>
           <td class="r">${i.pctCdi == null ? '—' : `<button class="btn sm" data-act="cdi-pct" data-id="${i.id}" data-pct="${i.pctCdi}" title="${i.pctCdiDefinido ? 'Definido por você' : 'Assumido 100%; clique para ajustar'}">${i.pctCdi}%${i.pctCdiDefinido ? '' : '*'}</button>`}</td>
           <td class="r num ok">${i.rendimentoMensalEstimado == null ? '—' : brl(i.rendimentoMensalEstimado)}</td>
@@ -448,6 +448,8 @@ const A = {
     onSave: async (d) => { await api('PUT', `/investimentos/${el.dataset.id}`, { pctCdi: Number(d.pctCdi) }); loadView(); } }),
   'saldo-cofrinho': (el) => formModal({ title: `Saldo atual dos cofrinhos — ${el.dataset.conta}`, submit: 'Salvar', fields: [{ name: 'saldo', label: 'Some o saldo de todos os cofrinhos desta conta, como mostra o app do banco hoje (R$)', type: 'number', step: '0.01', min: 0, required: true, default: el.dataset.saldo }],
     onSave: async (d) => { await api('PUT', '/investimentos-cofrinho', { conta: el.dataset.conta, saldo: Number(d.saldo) }); toast('Saldo salvo. A partir de agora só as movimentações novas são somadas.'); loadView(); } }),
+  'saldo-outra': (el) => { const contas = JSON.parse(el.dataset.contas || '[]'); formModal({ title: 'Saldo guardado em outra conta', submit: 'Salvar', fields: [{ name: 'conta', label: 'Conta', type: 'select', options: contas }, { name: 'saldo', label: 'Total guardado nessa conta hoje (R$)', type: 'number', step: '0.01', min: 0, required: true }],
+    onSave: async (d) => { await api('PUT', '/investimentos-cofrinho', { conta: d.conta, saldo: Number(d.saldo) }); toast('Saldo salvo'); loadView(); } }); },
   'noticia-filtro': (el) => { S.noticiaFiltro = el.dataset.f; renderNoticias(); },
   nav: (el) => { S.view = el.dataset.v; render(); },
   logout: async () => { await api('POST', '/auth/logout'); S.user = null; render(); },

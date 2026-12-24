@@ -158,6 +158,7 @@ export default function insightsRoutes(ctx) {
     }
     for (const [nome, ref] of refs) if (!cof.has(nome)) cof.set(nome, { banco: nome, aplicado: 0, resgatado: 0, rendimentos: 0, desde: ref.data, qtd: 0, apos: 0 });
     const cofrinhosEstimados = [...cof.values()].map((x) => { const ref = refs.get(x.banco); return { banco: x.banco, aplicado: fromCents(x.aplicado), resgatado: fromCents(x.resgatado), rendimentos: fromCents(x.rendimentos), saldoEstimado: fromCents(ref ? Number(ref.saldo_cents) + x.apos : x.aplicado - x.resgatado + x.rendimentos), saldoInformado: ref ? fromCents(ref.saldo_cents) : null, informadoEm: ref?.data || null, desde: x.desde, movimentacoes: x.qtd }; });
+    const contasBanco = (await db.all(`SELECT DISTINCT a.name, a.number FROM bank_accounts a WHERE a.household_id = ? AND a.type <> 'CREDIT'`, h)).map((a) => `${String(a.name || '').trim()} ${a.number || ''}`.trim());
     const hist = await db.all('SELECT product_id, data, balance_cents FROM product_history WHERE household_id = ? ORDER BY data', h);
     const porProd = new Map();
     for (const x of hist) { if (!porProd.has(x.product_id)) porProd.set(x.product_id, []); porProd.get(x.product_id).push(x); }
@@ -174,7 +175,7 @@ export default function insightsRoutes(ctx) {
     const totalHist = new Map();
     for (const x of hist) totalHist.set(x.data, (totalHist.get(x.data) || 0) + Number(x.balance_cents));
     res.json({
-      itens: [...itens, ...poupanca.filter((x) => x.saldo > 0)], cofrinhosEstimados, total: itens.reduce((s, x) => s + x.saldo, 0) + poupanca.reduce((s, x) => s + x.saldo, 0) + cofrinhosEstimados.reduce((s, x) => s + Math.max(0, x.saldoEstimado), 0),
+      itens: [...itens, ...poupanca.filter((x) => x.saldo > 0)], cofrinhosEstimados, contasDisponiveis: [...new Set(contasBanco)].sort(), totalConfirmado: itens.reduce((s, x) => s + x.saldo, 0) + poupanca.reduce((s, x) => s + x.saldo, 0) + cofrinhosEstimados.reduce((s, x) => s + (x.saldoInformado != null ? x.saldoEstimado : 0), 0), contasPendentes: cofrinhosEstimados.filter((x) => x.saldoInformado == null).map((x) => x.banco), total: itens.reduce((s, x) => s + x.saldo, 0) + poupanca.reduce((s, x) => s + x.saldo, 0) + cofrinhosEstimados.reduce((s, x) => s + Math.max(0, x.saldoEstimado), 0),
       rendimentoMensalEstimado: cdi == null ? null : itens.reduce((s, x) => s + (x.rendimentoMensalEstimado || 0), 0),
       evolucao: [...totalHist].map(([data, c]) => ({ data, total: fromCents(c) })), taxas, comparativo: comparativo(taxas),
     });
