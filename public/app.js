@@ -124,7 +124,7 @@ const pickMod = (tipo, id) => formModal({ title: 'Modalidade deste lançamento',
   onSave: async (d) => { const r = await api('POST', '/modalidades/definir', { id, tipo, modalidade: d.modalidade }); toast(`${r.atualizados} lançamento(s) atualizado(s)`); loadView(); } });
 
 // ---------- shell ----------
-const NAV = [['visao', 'Visão geral', '▦'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['cartoes', 'Cartões', '💳'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
+const NAV = [['visao', 'Visão geral', '▦'], ['pagar', 'Contas a pagar', '🧾'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['cartoes', 'Cartões', '💳'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
 
 function render() {
   const app = $('#app');
@@ -139,7 +139,7 @@ function render() {
 const loadView = guard(async () => {
   const v = $('#view');
   v.innerHTML = '<p class="muted">Carregando…</p>';
-  await ({ visao, despesas, receitas, dividas, bancos, cartoes, investimentos, insights, consultor, conta }[S.view])(v);
+  await ({ visao, pagar, despesas, receitas, dividas, bancos, cartoes, investimentos, insights, consultor, conta }[S.view])(v);
 });
 
 function monthBar(title, extra = '') {
@@ -192,6 +192,31 @@ async function visao(v) {
       <div class="card"><h3 class="${r.vencidas.length ? 'bad' : ''}">Contas vencidas (${r.vencidas.length})</h3>${lista(r.vencidas, 'Nenhuma conta vencida 🎉')}</div>
       <div class="card"><h3>Próximas a vencer (15 dias)</h3>${lista(r.proximas, 'Nada vencendo nos próximos dias')}</div>
     </div>`;
+}
+
+// ---------- Contas a pagar (mês atual: vencidas no mês + a vencer até o fim do mês) ----------
+async function pagar(v) {
+  const h = hoje(), mes = h.slice(0, 7);
+  const todas = await api('GET', `/despesas?mes=${mes}`);
+  const abertas = todas.filter((e) => e.status !== 'Pago');
+  const vencidas = abertas.filter((e) => e.vencimento < h), aVencer = abertas.filter((e) => e.vencimento >= h);
+  const soma = (l) => l.reduce((s, e) => s + e.valor, 0);
+  const dias = (d) => Math.round((new Date(d + 'T12:00:00Z') - new Date(h + 'T12:00:00Z')) / 864e5);
+  S._list = Object.fromEntries(abertas.map((e) => [e.id, e]));
+  const linha = (e, venc) => `<tr><td class="num">${fdate(e.vencimento)}<div class="small ${venc ? 'bad' : 'muted'}">${venc ? `venceu há ${-dias(e.vencimento)} dia(s)` : dias(e.vencimento) === 0 ? 'vence hoje' : `em ${dias(e.vencimento)} dia(s)`}</div></td>
+    <td>${esc(e.descricao)}${e.origem === 'fatura' ? ' <span class="badge">fatura</span>' : e.origem === 'banco' ? ' <span class="badge">banco</span>' : ''}<div class="small muted">${esc(e.categoria)}</div></td><td class="r num"><b>${brl(e.valor)}</b></td>
+    <td class="act"><button class="btn sm" data-act="pagar" data-id="${e.id}">Dar baixa</button> <button class="btn sm" data-act="edit-desp" data-id="${e.id}">Editar</button></td></tr>`;
+  const tabela = (l, venc) => `<table><thead><tr><th>Vencimento</th><th>Conta</th><th class="r">Valor</th><th></th></tr></thead><tbody>${l.map((e) => linha(e, venc)).join('')}</tbody></table>`;
+  v.innerHTML = `<div class="top"><h1>Contas a pagar <span class="small muted">${mlabel(mes)}</span></h1><button class="btn primary" data-act="nova-desp">+ Nova conta</button></div>
+    <div class="grid g4">
+      <div class="card kpi"><div class="label">Total em aberto no mês</div><div class="value num">${brl(soma(abertas))}</div><div class="small muted">${abertas.length} conta(s)</div></div>
+      <div class="card kpi"><div class="label">Vencidas no mês</div><div class="value num ${vencidas.length ? 'bad' : ''}">${brl(soma(vencidas))}</div><div class="small muted">${vencidas.length} conta(s) sem baixa</div></div>
+      <div class="card kpi"><div class="label">A vencer até o fim do mês</div><div class="value num">${brl(soma(aVencer))}</div><div class="small muted">${aVencer.length} conta(s)</div></div>
+      <div class="card kpi"><div class="label">Próximo vencimento</div><div class="value num">${aVencer[0] ? fdate(aVencer[0].vencimento) : '—'}</div><div class="small muted">${aVencer[0] ? esc(aVencer[0].descricao) : 'nada a vencer'}</div></div>
+    </div>
+    <div class="card tablewrap" style="margin-top:14px"><h3 class="bad">⏰ Vencidas em ${mlabel(mes)} e não pagas</h3>${vencidas.length ? tabela(vencidas, true) : '<div class="empty">Nenhuma conta vencida sem baixa 🎉</div>'}</div>
+    <div class="card tablewrap" style="margin-top:14px"><h3>📅 A vencer de ${fdate(h)} até o fim do mês</h3>${aVencer.length ? tabela(aVencer, false) : '<div class="empty">Nada a vencer no restante do mês</div>'}</div>
+    <p class="muted small" style="margin-top:14px">Mostra só o mês atual: o que venceu e ainda não foi pago, e o que ainda vai vencer. Na virada do mês a lista passa a mostrar o mês seguinte. Entram contas lançadas por você, faturas de cartão e contas importadas do banco. <b>DDA:</b> a Pluggy não fornece os boletos do DDA, então eles não entram automaticamente — lance o boleto em <b>+ Nova conta</b>.</p>`;
 }
 
 // ---------- Cartões ----------
