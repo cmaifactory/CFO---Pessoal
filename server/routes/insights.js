@@ -140,6 +140,7 @@ export default function insightsRoutes(ctx) {
     const poup = await db.all(`SELECT a.id, a.name, a.balance_cents, a.updated_at, i.connector_name banco FROM bank_accounts a JOIN pluggy_items i ON i.id = a.item_row_id WHERE a.household_id = ? AND a.subtype = 'SAVINGS_ACCOUNT'`, h);
     // Cofrinhos que a Pluggy não informa com saldo (vêm zerados ou nem vêm): estimativa pelas movimentações.
     const movs = await db.all(`SELECT DISTINCT t.data, t.descricao, t.valor_cents, t.tipo, a.name aname, a.number anum, i.connector_name banco FROM bank_transactions t JOIN bank_accounts a ON a.id = t.account_id JOIN pluggy_items i ON i.id = a.item_row_id WHERE t.household_id = ? AND a.type <> 'CREDIT'`, h);
+    const refs = new Map((await db.all('SELECT conta, saldo_cents, data FROM cofrinho_saldos WHERE household_id = ?', h)).map((r) => [r.conta, r]));
     const cof = new Map();
     for (const m of movs) {
       const k = descKey(m.descricao);
@@ -147,13 +148,16 @@ export default function insightsRoutes(ctx) {
       const dir = /^(RENDIMENTO|REMUNERACAO|VALOR RECEBIDO DE INVESTIMENTO)/.test(k) ? 'rend' : /\b(RETIRAD|RESGATE)/.test(k) ? 'out' : /\b(RESERVAD|APLICA|GUARDAD)/.test(k) ? 'in' : null;
       if (!dir || (dir !== 'rend' && !INTERNAL_MOVE.test(m.descricao))) continue;
       const nome = `${String(m.aname || m.banco || '').trim()} ${m.anum || ''}`.trim();
-      const x = cof.get(nome) || { banco: nome, aplicado: 0, resgatado: 0, rendimentos: 0, desde: m.data, qtd: 0 };
+      const x = cof.get(nome) || { banco: nome, aplicado: 0, resgatado: 0, rendimentos: 0, desde: m.data, qtd: 0, apos: 0 };
       const c = Number(m.valor_cents);
+      const ref = refs.get(nome);
+      if (ref && m.data > ref.data) x.apos += dir === 'out' ? -c : c;
       if (dir === 'in') x.aplicado += c; else if (dir === 'out') x.resgatado += c; else x.rendimentos += c;
       if (m.data < x.desde) x.desde = m.data; x.qtd++;
       cof.set(nome, x);
     }
-    const cofrinhosEstimados = [...cof.values()].map((x) => ({ banco: x.banco, aplicado: fromCents(x.aplicado), resgatado: fromCents(x.resgatado), rendimentos: fromCents(x.rendimentos), saldoEstimado: fromCents(x.aplicado - x.resgatado + x.rendimentos), desde: x.desde, movimentacoes: x.qtd }));
+    for (const [nome, ref] of refs) if (!cof.has(nome)) cof.set(nome, { banco: nome, aplicado: 0, resgatado: 0, rendimentos: 0, desde: ref.data, qtd: 0, apos: 0 });
+    const cofrinhosEstimados = [...cof.values()].map((x) => { const ref = refs.get(x.banco); return { banco: x.banco, aplicado: fromCents(x.aplicado), resgatado: fromCents(x.resgatado), rendimentos: fromCents(x.rendimentos), saldoEstimado: fromCents(ref ? Number(ref.saldo_cents) + x.apos : x.aplicado - x.resgatado + x.rendimentos), saldoInformado: ref ? fromCents(ref.saldo_cents) : null, informadoEm: ref?.data || null, desde: x.desde, movimentacoes: x.qtd }; });
     const hist = await db.all('SELECT product_id, data, balance_cents FROM product_history WHERE household_id = ? ORDER BY data', h);
     const porProd = new Map();
     for (const x of hist) { if (!porProd.has(x.product_id)) porProd.set(x.product_id, []); porProd.get(x.product_id).push(x); }
@@ -174,6 +178,16 @@ export default function insightsRoutes(ctx) {
       rendimentoMensalEstimado: cdi == null ? null : itens.reduce((s, x) => s + (x.rendimentoMensalEstimado || 0), 0),
       evolucao: [...totalHist].map(([data, c]) => ({ data, total: fromCents(c) })), taxas, comparativo: comparativo(taxas),
     });
+  });
+  // Saldo atual informado pelo usuário para um cofrinho/conta; a partir daí só as movimentações novas são somadas.
+  r.put('/investimentos-cofrinho', async (req, res) => {
+    const conta = str(req.body.conta, { required: true, name: 'conta', max: 120 });
+    const v = Number(req.body.saldo);
+    if (!Number.isFinite(v) || v < 0 || v > 1e9) throw bad('saldo inválido');
+    const data = today();
+    await db.run('DELETE FROM cofrinho_saldos WHERE household_id = ? AND conta = ?', hid(req), conta);
+    if (req.body.limpar !== true) await db.run('INSERT INTO cofrinho_saldos (household_id, conta, saldo_cents, data) VALUES (?, ?, ?, ?)', hid(req), conta, Math.round(v * 100), data);
+    res.json({ ok: true });
   });
   r.put('/investimentos/:id', async (req, res) => {
     const id = Number(req.params.id); if (!Number.isInteger(id)) throw bad('id inválido');

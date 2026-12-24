@@ -310,3 +310,14 @@ test('Consultor recebe modalidades e alertas automáticos no contexto', async ()
     assert.match(ctx, /economia_potencial_mensal_estimada/);
   } finally { await X.close(); }
 });
+
+test('Saldo informado de cofrinho vira a base do cálculo', async () => {
+  assert.equal((await C.put('/api/investimentos-cofrinho', { conta: 'Nubank 90-4', saldo: 1234.56 })).status, 200);
+  const inv = (await C.get('/api/investimentos')).body;
+  const x = inv.cofrinhosEstimados.find((c) => c.banco === 'Nubank 90-4');
+  assert.equal(x.saldoEstimado, 1234.56);
+  assert.equal(x.saldoInformado, 1234.56);
+  assert.ok(inv.total >= 1234.56);
+  assert.equal((await C.put('/api/investimentos-cofrinho', { conta: 'Nubank 90-4', saldo: 0, limpar: true })).status, 200);
+  assert.ok(!(await C.get('/api/investimentos')).body.cofrinhosEstimados.some((c) => c.banco === 'Nubank 90-4'));
+});
