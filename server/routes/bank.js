@@ -84,7 +84,9 @@ export default function bankRoutes(ctx) {
     const contas = await db.all(`SELECT a.id, a.name, a.number, a.type, a.subtype, SUBSTRING(i.item_id, 1, 8) item, (SELECT COUNT(*) FROM bank_transactions t WHERE t.account_id = a.id) txs
       FROM bank_accounts a JOIN pluggy_items i ON i.id = a.item_row_id WHERE a.household_id = ? ORDER BY a.id`, h);
     const dupDesp = await db.all(`SELECT descricao, vencimento, valor_cents, origem, COUNT(*) n FROM expenses WHERE household_id = ? AND origem = 'banco' GROUP BY descricao, vencimento, valor_cents, origem HAVING COUNT(*) > 1 ORDER BY vencimento DESC LIMIT 15`, h).catch(() => []);
-    res.json({ contas, transacoesRepetidas: grupos.map((g) => ({ ...g, valor: fromCents(g.valor_cents), n: Number(g.n) })), despesasBancoRepetidas: dupDesp });
+    const produtos = await db.all(`SELECT p.kind, p.name, p.balance_cents, p.meta, SUBSTRING(i.item_id, 1, 8) item FROM bank_products p JOIN pluggy_items i ON i.id = p.item_row_id WHERE p.household_id = ? ORDER BY p.kind, p.name`, h);
+    const poup = await db.all(`SELECT a.name, a.subtype, a.balance_cents, SUBSTRING(i.item_id, 1, 8) item FROM bank_accounts a JOIN pluggy_items i ON i.id = a.item_row_id WHERE a.household_id = ? AND a.type = 'BANK' AND a.subtype <> 'CHECKING_ACCOUNT'`, h);
+    res.json({ produtos: produtos.map((p) => ({ kind: p.kind, nome: p.name, saldo: fromCents(p.balance_cents), item: p.item, meta: p.meta })), contasNaoCorrentes: poup.map((a) => ({ ...a, saldo: fromCents(a.balance_cents), balance_cents: undefined })), contas, transacoesRepetidas: grupos.map((g) => ({ ...g, valor: fromCents(g.valor_cents), n: Number(g.n) })), despesasBancoRepetidas: dupDesp });
   });
 
   r.get('/', async (req, res) => {
