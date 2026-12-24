@@ -139,17 +139,19 @@ export default function insightsRoutes(ctx) {
     const prods = await db.all(`SELECT p.*, i.connector_name banco FROM bank_products p JOIN pluggy_items i ON i.id = p.item_row_id WHERE p.household_id = ? AND p.kind = 'investimento' ORDER BY p.balance_cents DESC`, h);
     const poup = await db.all(`SELECT a.id, a.name, a.balance_cents, a.updated_at, i.connector_name banco FROM bank_accounts a JOIN pluggy_items i ON i.id = a.item_row_id WHERE a.household_id = ? AND a.subtype = 'SAVINGS_ACCOUNT'`, h);
     // Cofrinhos que a Pluggy não informa com saldo (vêm zerados ou nem vêm): estimativa pelas movimentações.
-    const movs = await db.all(`SELECT DISTINCT t.data, t.descricao, t.valor_cents, t.tipo, i.connector_name banco FROM bank_transactions t JOIN bank_accounts a ON a.id = t.account_id JOIN pluggy_items i ON i.id = a.item_row_id WHERE t.household_id = ? AND a.type <> 'CREDIT'`, h);
+    const movs = await db.all(`SELECT DISTINCT t.data, t.descricao, t.valor_cents, t.tipo, a.name aname, a.number anum, i.connector_name banco FROM bank_transactions t JOIN bank_accounts a ON a.id = t.account_id JOIN pluggy_items i ON i.id = a.item_row_id WHERE t.household_id = ? AND a.type <> 'CREDIT'`, h);
     const cof = new Map();
     for (const m of movs) {
       const k = descKey(m.descricao);
-      const dir = /\b(RETIRAD|RESGATE)/.test(k) ? 'out' : /\b(RESERVAD|APLICA|GUARDAD)/.test(k) || /COFRINHO.*(DEPOSITO|APORTE)/.test(k) ? 'in' : /^RENDIMENTO/.test(k) ? 'rend' : null;
+      if (/^DINHEIRO (RESERVADO|RETIRADO)$/.test(k)) continue; // espelho sem nome do cofrinho (Mercado Pago): evita contar em dobro
+      const dir = /^(RENDIMENTO|REMUNERACAO|VALOR RECEBIDO DE INVESTIMENTO)/.test(k) ? 'rend' : /\b(RETIRAD|RESGATE)/.test(k) ? 'out' : /\b(RESERVAD|APLICA|GUARDAD)/.test(k) ? 'in' : null;
       if (!dir || (dir !== 'rend' && !INTERNAL_MOVE.test(m.descricao))) continue;
-      const x = cof.get(m.banco) || { banco: m.banco, aplicado: 0, resgatado: 0, rendimentos: 0, desde: m.data, qtd: 0 };
+      const nome = `${String(m.aname || m.banco || '').trim()} ${m.anum || ''}`.trim();
+      const x = cof.get(nome) || { banco: nome, aplicado: 0, resgatado: 0, rendimentos: 0, desde: m.data, qtd: 0 };
       const c = Number(m.valor_cents);
       if (dir === 'in') x.aplicado += c; else if (dir === 'out') x.resgatado += c; else x.rendimentos += c;
       if (m.data < x.desde) x.desde = m.data; x.qtd++;
-      cof.set(m.banco, x);
+      cof.set(nome, x);
     }
     const cofrinhosEstimados = [...cof.values()].map((x) => ({ banco: x.banco, aplicado: fromCents(x.aplicado), resgatado: fromCents(x.resgatado), rendimentos: fromCents(x.rendimentos), saldoEstimado: fromCents(x.aplicado - x.resgatado + x.rendimentos), desde: x.desde, movimentacoes: x.qtd }));
     const hist = await db.all('SELECT product_id, data, balance_cents FROM product_history WHERE household_id = ? ORDER BY data', h);
