@@ -329,3 +329,24 @@ test('Investimentos 100% manual: zero sem informar, soma o que for informado', a
     assert.equal((await CX.get('/api/investimentos')).body.total, 1000);
   } finally { await X.close(); }
 });
+
+test('Aba Cartões: fatura, limite, compras por modalidade', async () => {
+  const X = await startApp(fake);
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Carla', email: 'carla@x.com', senha: SENHA });
+    const hid = (await X.db.get('SELECT id FROM households LIMIT 1')).id;
+    const cn = await X.db.insert('INSERT INTO pluggy_connections (household_id, label, client_id_enc, client_secret_enc) VALUES (?, ?, ?, ?)', hid, 'c', 'x', 'x');
+    const it = await X.db.insert('INSERT INTO pluggy_items (household_id, connection_id, item_id, connector_name) VALUES (?, ?, ?, ?)', hid, cn, 'it1', 'MeuPluggy');
+    const ac = await X.db.insert('INSERT INTO bank_accounts (household_id, item_row_id, pluggy_id, name, type, subtype, number, balance_cents, credit_limit_cents, credit_available_cents, card_due_date) VALUES (?,?,?,?,?,?,?,?,?,?,?)', hid, it, 'cc1', 'VISA TESTE', 'CREDIT', 'CREDIT_CARD', '1327', 143371, 145000, 1629, '2099-01-10');
+    const mes = today().slice(0, 7);
+    await X.db.run('INSERT INTO bank_transactions (household_id, account_id, pluggy_id, data, descricao, valor_cents, tipo, classe) VALUES (?,?,?,?,?,?,?,?)', hid, ac, 't1', `${mes}-02`, 'IFOOD *PEDIDO', 5000, 'DEBIT', 'cartao');
+    await X.db.run('INSERT INTO bank_transactions (household_id, account_id, pluggy_id, data, descricao, valor_cents, tipo, classe) VALUES (?,?,?,?,?,?,?,?)', hid, ac, 't2', `${mes}-03`, 'Pagamento recebido', 9000, 'CREDIT', 'cartao');
+    const r = (await CX.get('/api/cartoes?mes=' + mes)).body;
+    assert.equal(r.cartoes.length, 1);
+    const c = r.cartoes[0];
+    assert.equal(c.faturaAtual, 1433.71); assert.equal(c.limite, 1450); assert.equal(c.disponivel, 16.29); assert.equal(c.usoPct, 98.9);
+    assert.equal(c.comprasMes, 50); assert.equal(c.porModalidade[0].id, 'alimentacao');
+    assert.equal(r.totalFaturas, 1433.71);
+  } finally { await X.close(); }
+});

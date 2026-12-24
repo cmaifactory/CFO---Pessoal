@@ -124,7 +124,7 @@ const pickMod = (tipo, id) => formModal({ title: 'Modalidade deste lançamento',
   onSave: async (d) => { const r = await api('POST', '/modalidades/definir', { id, tipo, modalidade: d.modalidade }); toast(`${r.atualizados} lançamento(s) atualizado(s)`); loadView(); } });
 
 // ---------- shell ----------
-const NAV = [['visao', 'Visão geral', '▦'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
+const NAV = [['visao', 'Visão geral', '▦'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['cartoes', 'Cartões', '💳'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
 
 function render() {
   const app = $('#app');
@@ -139,7 +139,7 @@ function render() {
 const loadView = guard(async () => {
   const v = $('#view');
   v.innerHTML = '<p class="muted">Carregando…</p>';
-  await ({ visao, despesas, receitas, dividas, bancos, investimentos, insights, consultor, conta }[S.view])(v);
+  await ({ visao, despesas, receitas, dividas, bancos, cartoes, investimentos, insights, consultor, conta }[S.view])(v);
 });
 
 function monthBar(title, extra = '') {
@@ -192,6 +192,31 @@ async function visao(v) {
       <div class="card"><h3 class="${r.vencidas.length ? 'bad' : ''}">Contas vencidas (${r.vencidas.length})</h3>${lista(r.vencidas, 'Nenhuma conta vencida 🎉')}</div>
       <div class="card"><h3>Próximas a vencer (15 dias)</h3>${lista(r.proximas, 'Nada vencendo nos próximos dias')}</div>
     </div>`;
+}
+
+// ---------- Cartões ----------
+async function cartoes(v) {
+  await loadMods();
+  const d = await api('GET', `/cartoes?mes=${S.mes}`);
+  const uso = (c) => (c.usoPct == null ? '' : `<div class="bar" title="${c.usoPct}% do limite usado"><span style="width:${Math.min(100, c.usoPct)}%;background:${c.usoPct > 80 ? 'var(--bad)' : c.usoPct > 50 ? 'var(--warn)' : 'var(--ok)'}"></span></div>`);
+  v.innerHTML = `${monthBar('Cartões de crédito', '<button class="btn" data-act="nav" data-v="bancos">Sincronizar nos Bancos</button>')}
+    <div class="grid g4">
+      <div class="card kpi"><div class="label">Fatura atual (todos)</div><div class="value num ${d.totalFaturas > 0 ? 'bad' : ''}">${brl(d.totalFaturas)}</div><div class="small muted">${d.faturaPctRenda != null ? `${d.faturaPctRenda}% da renda do mês` : 'sem renda lançada no mês'}</div></div>
+      <div class="card kpi"><div class="label">Limite total</div><div class="value num">${brl(d.totalLimite)}</div><div class="small muted">${d.totalLimite ? `disponível ${brl(d.totalDisponivel)}` : 'o banco não informou o limite'}</div></div>
+      <div class="card kpi"><div class="label">Compras no mês</div><div class="value num">${brl(d.comprasMes)}</div><div class="small muted">no(s) cartão(ões), em ${mlabel(d.mes)}</div></div>
+      <div class="card kpi"><div class="label">Cartões</div><div class="value num">${d.cartoes.length}</div><div class="small muted">conectados</div></div>
+    </div>
+    ${d.cartoes.length ? d.cartoes.map((c) => `<div class="card" style="margin-top:14px"><div class="row sp"><h3>💳 ${esc(c.nome)}${c.final ? ` <span class="small muted">final ${esc(c.final)}</span>` : ''}</h3>${c.vencimento ? `<span class="badge warn">vence ${fdate(c.vencimento)}</span>` : ''}</div>
+      <div class="grid g3" style="margin-top:8px">
+        <div><div class="grid g2"><div><div class="small muted">Fatura atual</div><div class="num" style="font-size:1.3rem"><b>${brl(c.faturaAtual)}</b></div></div>
+          <div><div class="small muted">Limite disponível</div><div class="num" style="font-size:1.3rem"><b>${c.disponivel == null ? '—' : brl(c.disponivel)}</b></div></div></div>
+          ${uso(c)}<div class="small muted">${c.limite != null ? `limite ${brl(c.limite)}${c.usoPct != null ? ` · ${c.usoPct}% usado` : ''}` : ''}${c.fechamento ? ` · fecha ${fdate(c.fechamento)}` : ''}</div>
+          <h3 style="margin-top:14px">Compras em ${mlabel(d.mes)}: ${brl(c.comprasMes)} <span class="small muted">(${c.quantidadeMes} lanç.${c.comprasMesAnterior ? ` · mês anterior ${brl(c.comprasMesAnterior)}` : ''})</span></h3>
+          ${c.porModalidade.length ? c.porModalidade.map((m) => `<div class="mrow"><span class="mico" style="--c:${esc(m.cor)}" aria-hidden="true">${m.icone}</span><div class="mbody"><div class="row sp"><b>${esc(m.nome)}</b><span class="num">${brl(m.total)}</span></div><div class="bar"><span style="width:${m.pct}%;background:${esc(m.cor)}"></span></div></div></div>`).join('') : '<div class="empty">Sem compras neste mês</div>'}</div>
+        <div><h3>Maiores compras</h3>${c.maiores.length ? c.maiores.map((t) => `<div class="row sp small" style="padding:3px 0"><span>${fdate(t.data)} · ${esc(t.descricao)}</span><b class="num">${brl(t.valor)}</b></div>`).join('') : '<div class="empty">—</div>'}
+          ${c.faturas.length ? `<h3 style="margin-top:14px">Faturas anteriores</h3>${c.faturas.map((f) => `<div class="row sp small" style="padding:3px 0"><span>vencimento ${fdate(f.vencimento)}</span><b class="num">${brl(f.total)}</b></div>`).join('')}` : ''}</div>
+      </div></div>`).join('') : '<div class="card" style="margin-top:14px"><div class="empty">Nenhum cartão de crédito encontrado. Conecte um banco com cartão em Bancos e sincronize.</div></div>'}
+    <p class="muted small" style="margin-top:14px">Compras no cartão não entram como despesa: o que conta é o pagamento da fatura (vira conta a pagar em Despesas). Assim nada é contado em dobro.</p>`;
 }
 
 // ---------- Investimentos ----------

@@ -100,7 +100,7 @@ export async function gerarInsights(db, hid, mes) {
 export default function insightsRoutes(ctx) {
   const r = Router();
   const { db } = ctx;
-  for (const p of ['/modalidades', '/insights', '/investimentos', '/mercado']) r.use(p, requireAuth);
+  for (const p of ['/modalidades', '/insights', '/investimentos', '/mercado', '/cartoes']) r.use(p, requireAuth);
   const hid = (req) => req.user.household_id;
   const mesParam = (v) => { const m = v || today().slice(0, 7); if (!isMonth(m)) throw bad('mês inválido (use AAAA-MM)'); return m; };
 
@@ -152,6 +152,34 @@ export default function insightsRoutes(ctx) {
     const id = Number(req.params.id); if (!Number.isInteger(id)) throw bad('id inválido');
     if (!(await db.run('DELETE FROM cofrinho_saldos WHERE id = ? AND household_id = ?', id, hid(req))).changes) throw new HttpError(404, 'Registro não encontrado');
     res.json({ ok: true });
+  });
+
+  // ---- Cartões de crédito ----
+  r.get('/cartoes', async (req, res) => {
+    const h = hid(req), mes = mesParam(req.query.mes), ant = addMonths(mes, -1);
+    const rules = await carregarRegrasModalidade(db, h);
+    const cards = await db.all(`SELECT a.*, i.connector_name banco FROM bank_accounts a JOIN pluggy_items i ON i.id = a.item_row_id WHERE a.household_id = ? AND a.type = 'CREDIT' ORDER BY a.name`, h);
+    const out = [];
+    for (const c of cards) {
+      const txs = await db.all(`SELECT data, descricao, valor_cents, tipo FROM bank_transactions WHERE account_id = ? AND substr(data,1,7) IN (?, ?) ORDER BY data DESC`, c.id, mes, ant);
+      const compras = txs.filter((t) => t.tipo === 'DEBIT'), atual = compras.filter((t) => t.data.slice(0, 7) === mes), anterior = compras.filter((t) => t.data.slice(0, 7) === ant);
+      const soma = (l) => l.reduce((s, t) => s + Number(t.valor_cents), 0);
+      const g = new Map();
+      for (const t of atual) { const m = classificarModalidade({ descricao: t.descricao, tipo: 'despesa' }, rules); g.set(m, (g.get(m) || 0) + Number(t.valor_cents)); }
+      const totalMes = soma(atual);
+      const faturas = await db.all('SELECT due_date, total_cents FROM bank_bills WHERE account_id = ? ORDER BY due_date DESC LIMIT 6', c.id);
+      const limite = c.credit_limit_cents != null ? Number(c.credit_limit_cents) : null, disp = c.credit_available_cents != null ? Number(c.credit_available_cents) : null;
+      out.push({ id: Number(c.id), nome: String(c.name || 'Cartão').trim(), final: c.number, banco: c.banco, faturaAtual: c.balance_cents == null ? null : fromCents(c.balance_cents),
+        limite: limite == null ? null : fromCents(limite), disponivel: disp == null ? null : fromCents(disp), usoPct: limite ? Math.round(((limite - (disp ?? 0)) / limite) * 1000) / 10 : null,
+        vencimento: c.card_due_date, fechamento: c.card_close_date, comprasMes: fromCents(totalMes), comprasMesAnterior: fromCents(soma(anterior)), quantidadeMes: atual.length,
+        porModalidade: [...g].sort((a, b) => b[1] - a[1]).map(([id, cents]) => { const m = modOf(id); return { id, nome: m.nome, icone: m.icone, cor: m.cor, total: fromCents(cents), pct: pct(cents, totalMes) }; }),
+        maiores: [...atual].sort((a, b) => Number(b.valor_cents) - Number(a.valor_cents)).slice(0, 8).map((t) => ({ data: t.data, descricao: t.descricao, valor: fromCents(t.valor_cents) })),
+        faturas: faturas.map((f) => ({ vencimento: f.due_date, total: fromCents(f.total_cents) })) });
+    }
+    const rec = await db.get(`SELECT COALESCE(SUM(valor_cents),0) c FROM incomes WHERE household_id = ? AND substr(data,1,7) = ?`, h, mes);
+    const totalFaturas = Math.round(out.reduce((s, c) => s + (c.faturaAtual || 0), 0) * 100) / 100;
+    const receitas = fromCents(rec.c);
+    res.json({ mes, cartoes: out, totalFaturas, totalLimite: out.reduce((s, c) => s + (c.limite || 0), 0), totalDisponivel: out.reduce((s, c) => s + (c.disponivel || 0), 0), comprasMes: Math.round(out.reduce((s, c) => s + c.comprasMes, 0) * 100) / 100, receitasMes: receitas, faturaPctRenda: receitas ? Math.round((totalFaturas / receitas) * 1000) / 10 : null });
   });
 
   // ---- Mercado ----

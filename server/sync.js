@@ -263,6 +263,11 @@ export class Syncer {
           VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (household_id, pluggy_id) DO UPDATE SET
           name=EXCLUDED.name, type=EXCLUDED.type, subtype=EXCLUDED.subtype, number=EXCLUDED.number, balance_cents=EXCLUDED.balance_cents, updated_at=EXCLUDED.updated_at`,
           hid, item.id, a.id, a.marketingName || a.name || 'Conta', a.type || 'BANK', a.subtype || null, a.number ? String(a.number).slice(-4) : null, bal, a.currencyCode || 'BRL', nowIso);
+        if (a.type === 'CREDIT' && a.creditData) {
+          const cd = a.creditData, c = (v) => (v == null || v === '' ? null : toCents(v)), d = (v) => (v ? String(v).slice(0, 10) : null);
+          await db.run('UPDATE bank_accounts SET credit_limit_cents = ?, credit_available_cents = ?, card_due_date = ?, card_close_date = ? WHERE household_id = ? AND pluggy_id = ?',
+            c(cd.creditLimit), c(cd.availableCreditLimit), d(cd.balanceDueDate), d(cd.balanceCloseDate), hid, a.id);
+        }
         acctRows.push({ a, acct: await db.get('SELECT * FROM bank_accounts WHERE household_id = ? AND pluggy_id = ?', hid, a.id) });
         stats.contas++;
       }

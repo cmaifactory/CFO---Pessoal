@@ -151,6 +151,10 @@ CREATE TABLE IF NOT EXISTS debt_analyses (
 ALTER TABLE regras ADD COLUMN IF NOT EXISTS modalidade TEXT;
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS modalidade TEXT;
 ALTER TABLE incomes ADD COLUMN IF NOT EXISTS modalidade TEXT;
+ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS credit_limit_cents BIGINT;
+ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS credit_available_cents BIGINT;
+ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS card_due_date TEXT;
+ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS card_close_date TEXT;
 ALTER TABLE bank_products ADD COLUMN IF NOT EXISTS meta TEXT;
 ALTER TABLE bank_products ADD COLUMN IF NOT EXISTS pct_cdi INTEGER;
 CREATE TABLE IF NOT EXISTS cofrinho_saldos (
