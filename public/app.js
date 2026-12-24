@@ -195,35 +195,26 @@ async function visao(v) {
 }
 
 // ---------- Investimentos ----------
+const invForm = (conta, saldo, pct) => formModal({ title: conta ? `Valor guardado — ${conta}` : 'Informar valor guardado', submit: 'Salvar', fields: [
+  { name: 'conta', label: 'Banco / cofrinho (ex.: Nubank, Itaú, Mercado Pago - Reserva)', required: true, default: conta },
+  { name: 'saldo', label: 'Valor guardado hoje (R$)', type: 'number', step: '0.01', min: 0, required: true, default: saldo },
+  { name: 'pctCdi', label: 'Rende quantos % do CDI? (100 se não souber)', type: 'number', step: '1', min: 0, default: pct }],
+  onSave: async (d) => { await api('PUT', '/investimentos-manual', { conta: d.conta, saldo: Number(d.saldo), pctCdi: Number(d.pctCdi || 100) }); toast('Valor salvo'); loadView(); } });
 const pctf = (n) => (n == null ? '—' : `${Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%`);
 async function investimentos(v) {
   const d = await api('GET', '/investimentos');
   const tx = d.taxas || {};
-  const spark = (() => {
-    const e = d.evolucao; if (e.length < 2) return '<p class="small muted">O gráfico de evolução aparece depois de alguns dias de sincronização (guardamos o saldo de cada dia).</p>';
-    const mx = Math.max(...e.map((x) => x.total)), mn = Math.min(...e.map((x) => x.total)), span = mx - mn || 1;
-    const pts = e.map((x, i) => `${(i / (e.length - 1)) * 380 + 10},${100 - ((x.total - mn) / span) * 80}`).join(' ');
-    return `<svg class="chart" viewBox="0 0 400 120" role="img" aria-label="Evolução do total investido"><polyline points="${pts}" fill="none" stroke="var(--brand)" stroke-width="2.5" stroke-linejoin="round"/><text x="10" y="116">${fdate(e[0].data)}</text><text x="390" y="116" text-anchor="end">${fdate(e[e.length - 1].data)}</text></svg>`;
-  })();
-  v.innerHTML = `<div class="top"><h1>Investimentos</h1><button class="btn" data-act="nav" data-v="bancos">Atualizar nos Bancos</button></div>
+  v.innerHTML = `<div class="top"><h1>Investimentos</h1><button class="btn primary" data-act="inv-add">+ Informar valor guardado</button></div>
     <div class="grid g4">
-      <div class="card kpi"><div class="label">Total guardado</div><div class="value num">${brl(d.total)}</div><div class="small muted">${d.contasPendentes.length ? `⚠️ inclui estimativa de ${d.contasPendentes.length} conta(s) sem saldo informado — confirmado: ${brl(d.totalConfirmado)}` : 'todos os saldos informados por você ou pelo banco'}</div></div>
+      <div class="card kpi"><div class="label">Total guardado</div><div class="value num">${brl(d.total)}</div><div class="small muted">${d.itens.length ? `soma dos ${d.itens.length} valor(es) que você informou` : 'nada informado ainda'}</div></div>
       <div class="card kpi"><div class="label">Rendimento estimado/mês</div><div class="value num ok">${d.rendimentoMensalEstimado == null ? '—' : brl(d.rendimentoMensalEstimado)}</div><div class="small muted">usando o % do CDI de cada item</div></div>
       <div class="card kpi"><div class="label">CDI (a.a.)</div><div class="value num">${pctf(tx.cdi?.valor)}</div><div class="small muted">${tx.cdi ? `em ${esc(tx.cdi.data)}` : 'indisponível agora'}</div></div>
       <div class="card kpi"><div class="label">Selic meta · IPCA 12m</div><div class="value num">${pctf(tx.selic?.valor)} · ${pctf(tx.ipca12?.valor)}</div><div class="small muted">Banco Central</div></div>
     </div>
-    <div class="grid g3" style="margin-top:14px">
-      <div class="card tablewrap"><div class="row sp"><h3>Onde está o dinheiro guardado</h3><button class="btn sm" data-act="saldo-outra" data-contas="${esc(JSON.stringify(d.contasDisponiveis))}">+ Informar saldo de outra conta</button></div>${d.itens.length ? `<table><thead><tr><th>Banco / produto</th><th class="r">Saldo</th><th class="r">% CDI</th><th class="r">Rende/mês</th><th class="r">Desde o 1º registro</th></tr></thead><tbody>
-        ${d.itens.map((i) => `<tr><td><b>${esc(i.nome)}</b><div class="small muted">${esc(i.banco || '')}${i.tipo ? ` · ${esc(i.tipo)}` : ''}${i.taxaInformada != null ? ` · taxa informada ${pctf(i.taxaInformada)}` : ''}</div></td><td class="r num">${brl(i.saldo)}</td>
-          <td class="r">${i.pctCdi == null ? '—' : `<button class="btn sm" data-act="cdi-pct" data-id="${i.id}" data-pct="${i.pctCdi}" title="${i.pctCdiDefinido ? 'Definido por você' : 'Assumido 100%; clique para ajustar'}">${i.pctCdi}%${i.pctCdiDefinido ? '' : '*'}</button>`}</td>
-          <td class="r num ok">${i.rendimentoMensalEstimado == null ? '—' : brl(i.rendimentoMensalEstimado)}</td>
-          <td class="r num ${i.variacao > 0 ? 'ok' : ''}">${i.variacao == null ? '—' : brl(i.variacao)}</td></tr>`).join('')}</tbody></table>
-        <p class="small muted">* % do CDI assumido em 100% — ajuste conforme o contrato do cofrinho/CDB. "Desde o 1º registro" inclui depósitos e saques, não só rendimento.</p>` : ''}
-      ${d.cofrinhosEstimados?.length ? `<h3 style="margin-top:${d.itens.length ? 16 : 0}px">Cofrinhos por conta</h3><table><thead><tr><th>Conta</th><th class="r">Guardado</th><th class="r">Retirado</th><th class="r">Rendimentos</th><th class="r">Saldo atual</th><th></th></tr></thead><tbody>
-        ${d.cofrinhosEstimados.map((c) => `<tr><td><b>${esc(c.banco || '—')}</b><div class="small muted">desde ${fdate(c.desde)} · ${c.movimentacoes} movimentações</div></td><td class="r num">${brl(c.aplicado)}</td><td class="r num bad">− ${brl(c.resgatado)}</td><td class="r num ok">${brl(c.rendimentos)}</td><td class="r num"><b>${brl(c.saldoEstimado)}</b><div class="small muted">${c.saldoInformado != null ? `informado ${brl(c.saldoInformado)} em ${fdate(c.informadoEm)} + movimentações novas` : 'estimado: guardado − retirado + rendimentos'}</div></td><td class="act"><button class="btn sm" data-act="saldo-cofrinho" data-conta="${esc(c.banco)}" data-saldo="${c.saldoInformado ?? ''}">Informar saldo</button></td></tr>`).join('')}</tbody></table>
-        <p class="small muted">Os bancos não informam o saldo dos cofrinhos pela API. O cálculo cobre só o período que a Pluggy devolve; clique em <b>Informar saldo</b> com o valor do app do banco para ficar exato.</p>` : ''}${!d.itens.length && !d.cofrinhosEstimados?.length ? '<div class="empty">Nenhum investimento ou cofrinho encontrado nas movimentações. Confirme em Bancos que as contas estão sincronizadas.</div>' : ''}</div>
-      <div class="card"><h3>Evolução do total</h3>${spark}</div>
-    </div>
+    <div class="card tablewrap" style="margin-top:14px"><h3>Onde está o dinheiro guardado</h3>${d.itens.length ? `<table><thead><tr><th>Banco / cofrinho</th><th class="r">Valor guardado</th><th class="r">% CDI</th><th class="r">Rende/mês</th><th></th></tr></thead><tbody>
+      ${d.itens.map((i) => `<tr><td><b>${esc(i.banco)}</b><div class="small muted">atualizado em ${fdate(i.atualizadoEm)}</div></td><td class="r num"><b>${brl(i.saldo)}</b></td><td class="r num">${i.pctCdi}%</td><td class="r num ok">${i.rendimentoMensalEstimado == null ? '—' : brl(i.rendimentoMensalEstimado)}</td>
+        <td class="act"><button class="btn sm" data-act="inv-edit" data-conta="${esc(i.banco)}" data-saldo="${i.saldo}" data-pct="${i.pctCdi}">Editar</button> <button class="btn sm danger" data-act="inv-del" data-id="${i.id}" aria-label="Remover">✕</button></td></tr>`).join('')}</tbody></table>
+      <p class="small muted">Valores 100% informados por você. Quando o saldo mudar, clique em Editar e digite o novo valor.</p>` : '<div class="empty">Nenhum valor informado. Clique em <b>+ Informar valor guardado</b> e digite quanto há guardado em cada banco.</div>'}</div>
     <div class="grid g2" style="margin-top:14px">
       <div class="card tablewrap"><h3>O que rende mais <span class="small muted">(R$ 10.000 por 12 meses, líquido de IR)</span></h3>${d.comparativo.length ? `<table><thead><tr><th>Aplicação</th><th class="r">a.a.</th><th class="r">Ganho</th><th class="r">Ganho real*</th></tr></thead><tbody>
         ${d.comparativo.map((c, i) => `<tr><td>${i === 0 ? '🏆 ' : ''}${esc(c.nome)}</td><td class="r num">${pctf(c.aa)}</td><td class="r num ok">${brl(c.ganho12m)}</td><td class="r num">${pctf(c.real)}</td></tr>`).join('')}</tbody></table>
@@ -444,12 +435,9 @@ function renderAuth(app) {
 const A = {
   mod: (el) => pickMod(el.dataset.tipo, Number(el.dataset.id)),
   reclassificar: async () => { const r = await api('POST', '/bancos/reclassificar', {}); toast(`${r.reclassificadas} movimentação(ões) entre cofrinhos/aplicações deixaram de contar como receita/despesa.`); loadView(); },
-  'cdi-pct': (el) => formModal({ title: 'Quanto este investimento rende?', submit: 'Salvar', fields: [{ name: 'pctCdi', label: '% do CDI (ex.: 100, 105, 120)', type: 'number', step: '1', min: 0, required: true, default: el.dataset.pct }],
-    onSave: async (d) => { await api('PUT', `/investimentos/${el.dataset.id}`, { pctCdi: Number(d.pctCdi) }); loadView(); } }),
-  'saldo-cofrinho': (el) => formModal({ title: `Saldo atual dos cofrinhos — ${el.dataset.conta}`, submit: 'Salvar', fields: [{ name: 'saldo', label: 'Some o saldo de todos os cofrinhos desta conta, como mostra o app do banco hoje (R$)', type: 'number', step: '0.01', min: 0, required: true, default: el.dataset.saldo }],
-    onSave: async (d) => { await api('PUT', '/investimentos-cofrinho', { conta: el.dataset.conta, saldo: Number(d.saldo) }); toast('Saldo salvo. A partir de agora só as movimentações novas são somadas.'); loadView(); } }),
-  'saldo-outra': (el) => { const contas = JSON.parse(el.dataset.contas || '[]'); formModal({ title: 'Saldo guardado em outra conta', submit: 'Salvar', fields: [{ name: 'conta', label: 'Conta', type: 'select', options: contas }, { name: 'saldo', label: 'Total guardado nessa conta hoje (R$)', type: 'number', step: '0.01', min: 0, required: true }],
-    onSave: async (d) => { await api('PUT', '/investimentos-cofrinho', { conta: d.conta, saldo: Number(d.saldo) }); toast('Saldo salvo'); loadView(); } }); },
+  'inv-add': () => invForm('', '', 100),
+  'inv-edit': (el) => invForm(el.dataset.conta, el.dataset.saldo, el.dataset.pct),
+  'inv-del': async (el) => { if (!confirm('Remover este valor guardado?')) return; await api('DELETE', `/investimentos-manual/${el.dataset.id}`); loadView(); },
   'noticia-filtro': (el) => { S.noticiaFiltro = el.dataset.f; renderNoticias(); },
   nav: (el) => { S.view = el.dataset.v; render(); },
   logout: async () => { await api('POST', '/auth/logout'); S.user = null; render(); },

@@ -4,7 +4,6 @@ import { requireAuth } from './auth.js';
 import { bad, HttpError, str, fromCents, today, addMonths, isMonth, descKey } from '../util.js';
 import { MODALIDADES, MOD_POR_ID, publicMods, classificarModalidade, carregarRegrasModalidade, aprenderModalidade } from '../modalidades.js';
 import { getTaxas, getNoticias, comparativo } from '../mercado.js';
-import { INTERNAL_MOVE } from '../modalidades.js';
 import { recorrencias } from './bank.js';
 
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
@@ -86,9 +85,7 @@ export async function gerarInsights(db, hid, mes) {
   if (rec && fixos / rec > 0.6) add('alerta', '⚖️', `Custos fixos pesam ${Math.round((fixos / rec) * 100)}% da renda`, `Moradia, dívidas, contas, educação e saúde somam ${brl(fixos)}. Acima de 60% sobra pouca margem para imprevistos.`);
   // 10) Reserva de emergência
   const media = await db.get(`SELECT AVG(t) a FROM (SELECT SUM(valor_cents) t FROM expenses WHERE household_id = ? AND competencia < ? AND competencia >= ? GROUP BY competencia) x`, hid, mes, addMonths(mes, -6));
-  const guardado = await db.get(`SELECT COALESCE(SUM(balance_cents),0) c FROM bank_products WHERE household_id = ? AND kind = 'investimento'`, hid);
-  const poup = await db.get(`SELECT COALESCE(SUM(balance_cents),0) c FROM bank_accounts WHERE household_id = ? AND subtype = 'SAVINGS_ACCOUNT'`, hid);
-  const reserva = Number(guardado.c) + Number(poup.c);
+  const reserva = Number((await db.get('SELECT COALESCE(SUM(saldo_cents),0) c FROM cofrinho_saldos WHERE household_id = ?', hid)).c);
   if (media?.a > 0 && reserva > 0) { const meses = Math.round((reserva / media.a) * 10) / 10; add(meses < 3 ? 'alerta' : 'ok', '🛟', `Reserva cobre ${meses} mês(es) de gastos`, `Guardado/investido: ${brl(fromCents(reserva))}; gasto médio mensal: ${brl(fromCents(Math.round(media.a)))}. A meta usual é de 3 a 6 meses.`); }
   // 11) Dívidas
   const dv = await db.get('SELECT COUNT(*) n, COALESCE(SUM(negociacao_cents),0) c FROM debts WHERE household_id = ? AND quitada = 0', hid);
@@ -131,70 +128,29 @@ export default function insightsRoutes(ctx) {
 
   r.get('/insights', async (req, res) => res.json(await gerarInsights(db, hid(req), mesParam(req.query.mes))));
 
-  // ---- Investimentos ----
+  // ---- Investimentos (100% manual: só vale o que o usuário informa) ----
   r.get('/investimentos', async (req, res) => {
-    const h = hid(req);
     const taxas = await getTaxas(ctx.fetchImpl).catch(() => null);
     const cdi = taxas?.cdi?.valor ?? null;
-    const prods = await db.all(`SELECT p.*, i.connector_name banco FROM bank_products p JOIN pluggy_items i ON i.id = p.item_row_id WHERE p.household_id = ? AND p.kind = 'investimento' ORDER BY p.balance_cents DESC`, h);
-    const poup = await db.all(`SELECT a.id, a.name, a.balance_cents, a.updated_at, i.connector_name banco FROM bank_accounts a JOIN pluggy_items i ON i.id = a.item_row_id WHERE a.household_id = ? AND a.subtype = 'SAVINGS_ACCOUNT'`, h);
-    // Cofrinhos que a Pluggy não informa com saldo (vêm zerados ou nem vêm): estimativa pelas movimentações.
-    const movs = await db.all(`SELECT DISTINCT t.data, t.descricao, t.valor_cents, t.tipo, a.name aname, a.number anum, i.connector_name banco FROM bank_transactions t JOIN bank_accounts a ON a.id = t.account_id JOIN pluggy_items i ON i.id = a.item_row_id WHERE t.household_id = ? AND a.type <> 'CREDIT'`, h);
-    const refs = new Map((await db.all('SELECT conta, saldo_cents, data FROM cofrinho_saldos WHERE household_id = ?', h)).map((r) => [r.conta, r]));
-    const cof = new Map();
-    for (const m of movs) {
-      const k = descKey(m.descricao);
-      if (/^DINHEIRO (RESERVADO|RETIRADO)$/.test(k)) continue; // espelho sem nome do cofrinho (Mercado Pago): evita contar em dobro
-      const dir = /^(RENDIMENTO|REMUNERACAO|VALOR RECEBIDO DE INVESTIMENTO)/.test(k) ? 'rend' : /\b(RETIRAD|RESGATE)/.test(k) ? 'out' : /\b(RESERVAD|APLICA|GUARDAD)/.test(k) ? 'in' : null;
-      if (!dir || (dir !== 'rend' && !INTERNAL_MOVE.test(m.descricao))) continue;
-      const nome = `${String(m.aname || m.banco || '').trim()} ${m.anum || ''}`.trim();
-      const x = cof.get(nome) || { banco: nome, aplicado: 0, resgatado: 0, rendimentos: 0, desde: m.data, qtd: 0, apos: 0 };
-      const c = Number(m.valor_cents);
-      const ref = refs.get(nome);
-      if (ref && m.data > ref.data) x.apos += dir === 'out' ? -c : c;
-      if (dir === 'in') x.aplicado += c; else if (dir === 'out') x.resgatado += c; else x.rendimentos += c;
-      if (m.data < x.desde) x.desde = m.data; x.qtd++;
-      cof.set(nome, x);
-    }
-    for (const [nome, ref] of refs) if (!cof.has(nome)) cof.set(nome, { banco: nome, aplicado: 0, resgatado: 0, rendimentos: 0, desde: ref.data, qtd: 0, apos: 0 });
-    const cofrinhosEstimados = [...cof.values()].map((x) => { const ref = refs.get(x.banco); return { banco: x.banco, aplicado: fromCents(x.aplicado), resgatado: fromCents(x.resgatado), rendimentos: fromCents(x.rendimentos), saldoEstimado: fromCents(ref ? Number(ref.saldo_cents) + x.apos : x.aplicado - x.resgatado + x.rendimentos), saldoInformado: ref ? fromCents(ref.saldo_cents) : null, informadoEm: ref?.data || null, desde: x.desde, movimentacoes: x.qtd }; });
-    const contasBanco = (await db.all(`SELECT DISTINCT a.name, a.number FROM bank_accounts a WHERE a.household_id = ? AND a.type <> 'CREDIT'`, h)).map((a) => `${String(a.name || '').trim()} ${a.number || ''}`.trim());
-    const hist = await db.all('SELECT product_id, data, balance_cents FROM product_history WHERE household_id = ? ORDER BY data', h);
-    const porProd = new Map();
-    for (const x of hist) { if (!porProd.has(x.product_id)) porProd.set(x.product_id, []); porProd.get(x.product_id).push(x); }
-    const mensal = (cents, p) => (cdi == null ? null : fromCents(Math.round(cents * (p / 100) * (Math.pow(1 + cdi / 100, 1 / 12) - 1))));
-    const itens = prods.filter((p) => Number(p.balance_cents || 0) > 0).map((p) => {
-      let meta = {}; try { meta = JSON.parse(p.meta || '{}'); } catch { /* ignore */ }
-      const hs = porProd.get(p.id) || [];
-      const pctCdi = p.pct_cdi ?? 100;
-      return { id: p.id, banco: p.banco, nome: p.name, saldo: fromCents(p.balance_cents), tipo: meta.subtype || meta.type || null, taxaInformada: meta.annualRate ?? meta.rate ?? meta.fixedAnnualRate ?? null, ultimos12m: meta.lastTwelveMonthsRate ?? null, ultimoMes: meta.lastMonthRate ?? null, vencimento: meta.dueDate ?? null,
-        pctCdi, pctCdiDefinido: p.pct_cdi != null, rendimentoMensalEstimado: mensal(Number(p.balance_cents), pctCdi),
-        variacao: hs.length >= 2 ? fromCents(hs[hs.length - 1].balance_cents - hs[0].balance_cents) : null, desde: hs[0]?.data || null };
-    });
-    const poupanca = poup.map((a) => ({ id: `c${a.id}`, banco: a.banco, nome: `${a.name} (poupança)`, saldo: fromCents(a.balance_cents), tipo: 'POUPANCA', pctCdi: null, rendimentoMensalEstimado: null }));
-    const totalHist = new Map();
-    for (const x of hist) totalHist.set(x.data, (totalHist.get(x.data) || 0) + Number(x.balance_cents));
-    res.json({
-      itens: [...itens, ...poupanca.filter((x) => x.saldo > 0)], cofrinhosEstimados, contasDisponiveis: [...new Set(contasBanco)].sort(), totalConfirmado: itens.reduce((s, x) => s + x.saldo, 0) + poupanca.reduce((s, x) => s + x.saldo, 0) + cofrinhosEstimados.reduce((s, x) => s + (x.saldoInformado != null ? x.saldoEstimado : 0), 0), contasPendentes: cofrinhosEstimados.filter((x) => x.saldoInformado == null).map((x) => x.banco), total: itens.reduce((s, x) => s + x.saldo, 0) + poupanca.reduce((s, x) => s + x.saldo, 0) + cofrinhosEstimados.reduce((s, x) => s + Math.max(0, x.saldoEstimado), 0),
-      rendimentoMensalEstimado: cdi == null ? null : itens.reduce((s, x) => s + (x.rendimentoMensalEstimado || 0), 0),
-      evolucao: [...totalHist].map(([data, c]) => ({ data, total: fromCents(c) })), taxas, comparativo: comparativo(taxas),
-    });
+    const rows = await db.all('SELECT id, conta, saldo_cents, data, pct_cdi FROM cofrinho_saldos WHERE household_id = ? ORDER BY saldo_cents DESC, conta', hid(req));
+    const mensal = (cents, p) => (cdi == null ? null : fromCents(Math.round(Number(cents) * (p / 100) * (Math.pow(1 + cdi / 100, 1 / 12) - 1))));
+    const itens = rows.map((x) => { const pctCdi = x.pct_cdi ?? 100; return { id: Number(x.id), banco: x.conta, saldo: fromCents(x.saldo_cents), atualizadoEm: x.data, pctCdi, rendimentoMensalEstimado: mensal(x.saldo_cents, pctCdi) }; });
+    res.json({ itens, total: Math.round(itens.reduce((s, x) => s + x.saldo, 0) * 100) / 100, rendimentoMensalEstimado: cdi == null ? null : itens.reduce((s, x) => s + (x.rendimentoMensalEstimado || 0), 0), taxas, comparativo: comparativo(taxas) });
   });
-  // Saldo atual informado pelo usuário para um cofrinho/conta; a partir daí só as movimentações novas são somadas.
-  r.put('/investimentos-cofrinho', async (req, res) => {
-    const conta = str(req.body.conta, { required: true, name: 'conta', max: 120 });
+  // Cria ou atualiza o valor guardado em um banco.
+  r.put('/investimentos-manual', async (req, res) => {
+    const conta = str(req.body.conta, { required: true, name: 'banco', max: 80 });
     const v = Number(req.body.saldo);
-    if (!Number.isFinite(v) || v < 0 || v > 1e9) throw bad('saldo inválido');
-    const data = today();
+    if (!Number.isFinite(v) || v < 0 || v > 1e9) throw bad('valor inválido');
+    const pct = req.body.pctCdi == null || req.body.pctCdi === '' ? 100 : Number(req.body.pctCdi);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 400) throw bad('percentual do CDI inválido (0 a 400)');
     await db.run('DELETE FROM cofrinho_saldos WHERE household_id = ? AND conta = ?', hid(req), conta);
-    if (req.body.limpar !== true) await db.run('INSERT INTO cofrinho_saldos (household_id, conta, saldo_cents, data) VALUES (?, ?, ?, ?)', hid(req), conta, Math.round(v * 100), data);
+    await db.run('INSERT INTO cofrinho_saldos (household_id, conta, saldo_cents, data, pct_cdi) VALUES (?, ?, ?, ?, ?)', hid(req), conta, Math.round(v * 100), today(), Math.round(pct));
     res.json({ ok: true });
   });
-  r.put('/investimentos/:id', async (req, res) => {
+  r.delete('/investimentos-manual/:id', async (req, res) => {
     const id = Number(req.params.id); if (!Number.isInteger(id)) throw bad('id inválido');
-    const v = Number(req.body.pctCdi);
-    if (!Number.isFinite(v) || v < 0 || v > 400) throw bad('percentual do CDI inválido (0 a 400)');
-    if (!(await db.run('UPDATE bank_products SET pct_cdi = ? WHERE id = ? AND household_id = ?', Math.round(v), id, hid(req))).changes) throw new HttpError(404, 'Investimento não encontrado');
+    if (!(await db.run('DELETE FROM cofrinho_saldos WHERE id = ? AND household_id = ?', id, hid(req))).changes) throw new HttpError(404, 'Registro não encontrado');
     res.json({ ok: true });
   });
 

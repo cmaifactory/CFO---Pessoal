@@ -311,37 +311,21 @@ test('Consultor recebe modalidades e alertas automáticos no contexto', async ()
   } finally { await X.close(); }
 });
 
-test('Saldo informado de cofrinho vira a base do cálculo', async () => {
-  assert.equal((await C.put('/api/investimentos-cofrinho', { conta: 'Nubank 90-4', saldo: 1234.56 })).status, 200);
-  const inv = (await C.get('/api/investimentos')).body;
-  const x = inv.cofrinhosEstimados.find((c) => c.banco === 'Nubank 90-4');
-  assert.equal(x.saldoEstimado, 1234.56);
-  assert.equal(x.saldoInformado, 1234.56);
-  assert.ok(inv.total >= 1234.56);
-  assert.equal((await C.put('/api/investimentos-cofrinho', { conta: 'Nubank 90-4', saldo: 0, limpar: true })).status, 200);
-  assert.ok(!(await C.get('/api/investimentos')).body.cofrinhosEstimados.some((c) => c.banco === 'Nubank 90-4'));
-});
-
-test('Cofrinhos: retiradas reduzem o saldo estimado e o informado soma só movimentações novas', async () => {
+test('Investimentos 100% manual: zero sem informar, soma o que for informado', async () => {
   const X = await startApp(fake);
   try {
     const CX = new Client(X.base);
-    await CX.post('/api/auth/registro', { nome: 'Rita', email: 'rita@x.com', senha: SENHA });
-    const hid = (await X.db.get('SELECT id FROM households LIMIT 1')).id;
-    const cn = (await X.db.insert('INSERT INTO pluggy_connections (household_id, label, client_id_enc, client_secret_enc) VALUES (?, ?, ?, ?)', hid, 'c', 'x', 'x'));
-    const it = (await X.db.insert('INSERT INTO pluggy_items (household_id, connection_id, item_id, connector_name) VALUES (?, ?, ?, ?)', hid, cn, 'it1', 'MeuPluggy'));
-    const ac = (await X.db.insert('INSERT INTO bank_accounts (household_id, item_row_id, pluggy_id, name, type, subtype, number) VALUES (?, ?, ?, ?, ?, ?, ?)', hid, it, 'a1', 'Nu Teste', 'BANK', 'CHECKING_ACCOUNT', '1-2'));
-    let n = 0;
-    const tx = (data, desc, cents, tipo) => X.db.run('INSERT INTO bank_transactions (household_id, account_id, pluggy_id, data, descricao, valor_cents, tipo, classe) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', hid, ac, `t${++n}`, data, desc, cents, tipo, 'interna');
-    await tx('2026-10-01', 'Aplicação RDB', 100000, 'DEBIT');
-    await tx('2026-10-10', 'Resgate RDB', 30000, 'CREDIT');
-    await tx('2026-10-15', 'Rendimentos', 500, 'CREDIT');
-    let c = (await CX.get('/api/investimentos')).body.cofrinhosEstimados.find((x) => x.banco === 'Nu Teste 1-2');
-    assert.equal(c.aplicado, 1000); assert.equal(c.resgatado, 300); assert.equal(c.saldoEstimado, 705);
-    await CX.put('/api/investimentos-cofrinho', { conta: 'Nu Teste 1-2', saldo: 2000 });
-    await tx('2099-01-01', 'Resgate RDB', 50000, 'CREDIT');
-    await tx('2099-01-02', 'Aplicação RDB', 10000, 'DEBIT');
-    c = (await CX.get('/api/investimentos')).body.cofrinhosEstimados.find((x) => x.banco === 'Nu Teste 1-2');
-    assert.equal(c.saldoEstimado, 1600); // 2000 − 500 + 100
+    await CX.post('/api/auth/registro', { nome: 'Rita', email: 'rita2@x.com', senha: SENHA });
+    let inv = (await CX.get('/api/investimentos')).body;
+    assert.equal(inv.total, 0); assert.deepEqual(inv.itens, []);
+    assert.equal((await CX.put('/api/investimentos-manual', { conta: 'Nubank', saldo: 1500.5 })).status, 200);
+    assert.equal((await CX.put('/api/investimentos-manual', { conta: 'Itaú', saldo: 200, pctCdi: 110 })).status, 200);
+    assert.equal((await CX.put('/api/investimentos-manual', { conta: 'Nubank', saldo: 1000 })).status, 200); // atualiza, não duplica
+    inv = (await CX.get('/api/investimentos')).body;
+    assert.equal(inv.itens.length, 2); assert.equal(inv.total, 1200);
+    assert.equal((await CX.put('/api/investimentos-manual', { conta: 'X', saldo: -5 })).status, 400);
+    const id = inv.itens.find((i) => i.banco === 'Itaú').id;
+    assert.equal((await CX.req('DELETE', `/api/investimentos-manual/${id}`)).status, 200);
+    assert.equal((await CX.get('/api/investimentos')).body.total, 1000);
   } finally { await X.close(); }
 });
