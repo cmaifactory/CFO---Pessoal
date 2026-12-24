@@ -292,3 +292,21 @@ test('Modalidades, insights, investimentos e mercado respondem; correção de mo
   assert.equal(news.status, 200); assert.ok(Array.isArray(news.body.itens));
   assert.equal((await C.post('/api/bancos/reclassificar', {})).status, 200);
 });
+
+test('Consultor recebe modalidades e alertas automáticos no contexto', async () => {
+  const X = await startApp(fake, { ANTHROPIC_API_KEY: 'sk-test' });
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Ana', email: 'ana@x.com', senha: SENHA });
+    await CX.post('/api/despesas', { descricao: 'IFOOD *PEDIDO', valor: 80, vencimento: today(), pago: true });
+    fake.state.anthropicReplies.push('Análise ok');
+    const before = fake.state.anthropicCalls.length;
+    const r = await CX.post('/api/consultor/financeiro', { mes: today().slice(0, 7) });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.fonte, 'ia');
+    const ctx = JSON.stringify(fake.state.anthropicCalls[before].body);
+    assert.match(ctx, /por_modalidade/);
+    assert.match(ctx, /Alimenta/);
+    assert.match(ctx, /economia_potencial_mensal_estimada/);
+  } finally { await X.close(); }
+});

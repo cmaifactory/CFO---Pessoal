@@ -4,6 +4,7 @@ import { bad, today, isMonth, fromCents } from '../util.js';
 import { resumoMes } from './finance.js';
 import { consult, contextoMensal, analiseLocal, contextoDividas, planoLocal } from '../ai.js';
 import { planoDividas } from '../debtplan.js';
+import { resumoModalidades, gerarInsights } from './insights.js';
 
 export default function consultorRoutes(ctx) {
   const r = Router();
@@ -16,10 +17,20 @@ export default function consultorRoutes(ctx) {
     const mes = req.body.mes || today().slice(0, 7);
     if (!isMonth(mes)) throw bad('mês inválido');
     const resumo = await resumoMes(db, hid(req), mes);
+    const [mods, ins, inv] = await Promise.all([resumoModalidades(db, hid(req), mes), gerarInsights(db, hid(req), mes), db.get(`SELECT COALESCE(SUM(balance_cents),0) c FROM bank_products WHERE household_id = ? AND kind = 'investimento'`, hid(req))]);
     const q = pergunta(req.body.pergunta);
+    const contexto = {
+      ...contextoMensal(resumo),
+      por_modalidade: mods.despesas.map((m) => ({ modalidade: m.nome, total: m.total, percentual: m.pct, mes_anterior: m.anterior, variacao_pct: m.variacaoPct, lancamentos: m.quantidade })),
+      entradas_por_modalidade: mods.receitas.map((m) => ({ modalidade: m.nome, total: m.total })),
+      alertas_e_dicas_automaticos: ins.itens.filter((i) => i.tipo !== 'ok').map((i) => ({ tipo: i.tipo, titulo: i.titulo, detalhe: i.texto })),
+      economia_potencial_mensal_estimada: ins.economiaPotencial, total_investido_e_cofrinhos: fromCents(Number(inv.c)),
+    };
+    const localExtra = [analiseLocal(resumo), '\n### Por modalidade', ...mods.despesas.slice(0, 8).map((m) => `- ${m.icone} **${m.nome}:** R$ ${m.total.toFixed(2)} (${m.pct}%)${m.variacaoPct != null ? ` · ${m.variacaoPct > 0 ? '+' : ''}${m.variacaoPct}% vs mês anterior` : ''}`),
+      ...(ins.itens.some((i) => i.tipo !== 'ok') ? ['\n### Pontos de atenção', ...ins.itens.filter((i) => i.tipo !== 'ok').slice(0, 6).map((i) => `- ${i.icone} **${i.titulo}** — ${i.texto}`)] : [])].join('\n');
     const { texto, fonte } = await consult(config, ctx.fetchImpl, {
-      tarefa: 'Analise as finanças do mês: situação geral, comparação com o mês anterior, onde cortar, contas vencidas/próximas e 3 ações práticas.',
-      contexto: contextoMensal(resumo), pergunta: q, localText: analiseLocal(resumo),
+      tarefa: 'Analise as finanças do mês: situação geral, comparação com o mês anterior, em quais MODALIDADES o casal gasta demais, o que pode estar fazendo de errado, onde economizar (use os alertas automáticos e a economia potencial), contas vencidas/próximas, reserva/investimentos e 3 a 5 ações práticas priorizadas.',
+      contexto, pergunta: q, localText: localExtra,
     });
     const id = await db.insert('INSERT INTO analyses (household_id, mes, pergunta, texto, fonte) VALUES (?,?,?,?,?)', hid(req), mes, q, texto, fonte);
     res.status(201).json({ id, mes, pergunta: q, texto, fonte });
