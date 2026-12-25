@@ -406,3 +406,19 @@ test('Visão anual por titular: conta do banco e lançamento manual', async () =
     assert.equal(a.meses[4].Jessica.despesas, 40); assert.equal(a.meses[0].Jessica.despesas, 0);
   } finally { await X.close(); }
 });
+
+test('Titular por banco conectado vale para todas as contas do item', async () => {
+  const X = await startApp(fake);
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Lia', email: 'lia@x.com', senha: SENHA });
+    const hid = (await X.db.get('SELECT id FROM households LIMIT 1')).id;
+    const cn = await X.db.insert('INSERT INTO pluggy_connections (household_id, label, client_id_enc, client_secret_enc) VALUES (?, ?, ?, ?)', hid, 'c', 'x', 'x');
+    const it = await X.db.insert('INSERT INTO pluggy_items (household_id, connection_id, item_id, connector_name) VALUES (?, ?, ?, ?)', hid, cn, 'item-12345', 'MeuPluggy');
+    for (const [k, t] of [['a1', 'CHECKING_ACCOUNT'], ['a2', 'CREDIT_CARD']]) await X.db.run('INSERT INTO bank_accounts (household_id, item_row_id, pluggy_id, name, type, subtype) VALUES (?,?,?,?,?,?)', hid, it, k, 'Conta ' + k, t === 'CREDIT_CARD' ? 'CREDIT' : 'BANK', t);
+    const r = await CX.put(`/api/bancos/itens/${it}/titular`, { titular: 'Jessica' });
+    assert.equal(r.status, 200); assert.equal(r.body.contas, 2);
+    assert.deepEqual((await CX.get('/api/bancos')).body.contas.map((c) => c.titular), ['Jessica', 'Jessica']);
+    assert.equal((await CX.put(`/api/bancos/itens/${it}/titular`, { titular: 'Zé' })).status, 400);
+  } finally { await X.close(); }
+});

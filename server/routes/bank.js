@@ -169,6 +169,14 @@ export default function bankRoutes(ctx) {
     await audit(db, req, 'pluggy_item_criado', info.connector?.name || itemId);
     res.status(201).json({ id: rid, banco: info.connector?.name || null, status: info.status || null });
   });
+  // Define o titular de todas as contas e cartões de um banco conectado de uma vez.
+  r.put('/itens/:id/titular', async (req, res) => {
+    const id = Number(req.params.id); if (!Number.isInteger(id)) throw bad('id inválido');
+    const t = titularOf(req.body.titular);
+    if (!(await db.get('SELECT id FROM pluggy_items WHERE id = ? AND household_id = ?', id, hid(req)))) throw new HttpError(404, 'Banco não encontrado');
+    const r2 = await db.run('UPDATE bank_accounts SET titular = ? WHERE item_row_id = ? AND household_id = ?', t, id, hid(req));
+    res.json({ ok: true, contas: r2.changes });
+  });
   r.delete('/itens/:id', async (req, res) => {
     // desfaz lançamentos/baixas gerados pelas transações deste item antes de apagá-lo
     const txs = await db.all('SELECT t.* FROM bank_transactions t JOIN bank_accounts a ON a.id = t.account_id WHERE a.item_row_id = ? AND t.household_id = ?', idParam(req), hid(req));
