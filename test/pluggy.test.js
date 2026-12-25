@@ -535,3 +535,19 @@ test('Ajustes: criar, editar e excluir modalidades e regras', async () => {
     assert.equal((await CX.get('/api/ajustes/regras')).body.length, 0);
   } finally { await X.close(); }
 });
+
+test('Ajustes: regras do banco (criar, editar, excluir)', async () => {
+  const X = await startApp(fake);
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Rb', email: 'rb@x.com', senha: SENHA });
+    assert.equal((await CX.post('/api/ajustes/regras-banco', { pattern: 'Netflix', classe: 'despesa', categoria: 'Custo Fixo' })).status, 201);
+    let l = (await CX.get('/api/ajustes/regras-banco')).body; assert.equal(l.length, 1); assert.equal(l[0].classe, 'despesa');
+    assert.equal((await CX.put(`/api/ajustes/regras-banco/${l[0].id}`, { classe: 'ignorada', categoria: '' })).status, 200);
+    assert.equal((await CX.get('/api/ajustes/regras-banco')).body[0].classe, 'ignorada');
+    assert.equal((await CX.post('/api/ajustes/regras-banco', { pattern: 'xx', classe: 'despesa' })).status, 400);
+    assert.equal((await CX.post('/api/ajustes/regras-banco', { pattern: 'Abcde', classe: 'voa' })).status, 400);
+    assert.equal((await CX.del(`/api/ajustes/regras-banco/${l[0].id}`)).status, 200);
+    assert.equal((await CX.get('/api/ajustes/regras-banco')).body.length, 0);
+  } finally { await X.close(); }
+});

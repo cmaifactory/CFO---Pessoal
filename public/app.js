@@ -388,12 +388,12 @@ async function outros(v) {
 }
 
 // ---------- Ajustes (todas as configurações) ----------
-const AJ_TABS = [['mod', '🏷️ Modalidades'], ['regras', '🧠 Regras de classificação'], ['outros', '📦 Classificar “Outros”'], ['tit', '👥 Titulares e nomes']];
+const AJ_TABS = [['mod', '🏷️ Modalidades'], ['regras', '🧠 Regras de classificação'], ['outros', '📦 Classificar “Outros”'], ['tit', '👥 Titulares e nomes'], ['banco', '🏦 Regras do banco'], ['pessoas', '🚫 Pessoas ignoradas']];
 async function ajustes(v) {
   S.ajTab = S.ajTab || 'mod';
   v.innerHTML = `<div class="top"><h1>Ajustes</h1></div><div class="row" role="tablist" style="flex-wrap:wrap;margin-bottom:14px">${AJ_TABS.map(([k, l]) => `<button class="btn sm" role="tab" data-act="ajtab" data-t="${k}" aria-pressed="${S.ajTab === k}" ${S.ajTab === k ? 'aria-selected="true"' : ''}>${l}</button>`).join('')}</div><div id="ajbody"></div>`;
   const b = $('#ajbody');
-  await ({ mod: ajMod, regras: ajRegras, outros, tit: ajTit }[S.ajTab])(b);
+  await ({ mod: ajMod, regras: ajRegras, outros, tit: ajTit, banco: ajBanco, pessoas: ajPessoas }[S.ajTab])(b);
 }
 const modTipoLabel = { despesa: 'Despesa', receita: 'Receita' };
 async function ajMod(b) {
@@ -417,6 +417,25 @@ async function ajRegras(b) {
 }
 const regraForm = (r) => formModal({ title: r ? 'Editar texto da regra' : 'Nova regra', fields: [{ name: 'pattern', label: 'Texto que aparece na descrição', required: true, hint: 'Ex.: PETZ, ZECA MARCENARIA (mín. 3 letras)' }].concat(r ? [] : [{ name: 'modalidade', label: 'Modalidade', type: 'select', options: S.mods.map((m) => m.id), labels: Object.fromEntries(S.mods.map((m) => [m.id, `${m.icone} ${m.nome} (${m.tipo})`])) }]), values: r ? { pattern: r.pattern } : {},
   onSave: async (d) => { if (r) await api('PUT', `/ajustes/regras/${r.id}`, { pattern: d.pattern, modalidade: r.modalidade }); else await api('POST', '/ajustes/regras', d); toast('Salvo'); loadView(); } });
+const CLASSE_LABEL = { despesa: 'Despesa', receita: 'Receita', interna: 'Transferência interna (não conta)', ignorada: 'Ignorada (não conta)' };
+async function ajBanco(b) {
+  S.cats = S.cats.length ? S.cats : await api('GET', '/categorias');
+  const regras = await api('GET', '/ajustes/regras-banco');
+  b.innerHTML = `<div class="card tablewrap"><div class="row sp"><h3>Regras do banco</h3><button class="btn primary" data-act="rb-new">+ Nova regra</button></div>
+    <p class="small muted">Dizem como tratar movimentações do banco pela descrição: se é despesa, receita, transferência interna ou algo a ignorar, e qual categoria. Valem nas próximas sincronizações; para aplicar ao histórico, use “Reaplicar regras ao histórico” em Bancos.</p>
+    ${regras.length ? `<table><thead><tr><th>Texto na descrição</th><th>Classe</th><th>Categoria</th><th class="r">Usos</th><th></th></tr></thead><tbody>${regras.map((x) => `<tr><td>${esc(x.pattern)}</td><td class="small">${esc(CLASSE_LABEL[x.classe] || '—')}</td><td class="small">${esc(x.categoria || '—')}</td><td class="r num">${x.hits}</td>
+      <td class="act"><button class="btn sm" data-act="rb-edit" data-id="${x.id}" data-p="${esc(x.pattern)}" data-c="${esc(x.classe || '')}" data-k="${esc(x.categoria || '')}">Editar</button> <button class="btn sm danger" data-act="rb-del" data-id="${x.id}">Excluir</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhuma regra ainda. Elas nascem quando você corrige uma movimentação em Bancos.</p>'}</div>`;
+}
+const rbForm = (r) => formModal({ title: r ? 'Editar regra do banco' : 'Nova regra do banco', submit: 'Salvar',
+  fields: [{ name: 'pattern', label: 'Texto na descrição', required: !r, hint: r ? 'Para mudar o texto, exclua e crie outra' : 'Ex.: NETFLIX (mín. 3 letras)' }, { name: 'classe', label: 'Classe', type: 'select', options: ['', 'despesa', 'receita', 'interna', 'ignorada'], labels: { '': '— não definir —', ...CLASSE_LABEL } }, { name: 'categoria', label: 'Categoria', type: 'select', options: ['', ...S.cats], labels: { '': '— não definir —' } }],
+  values: r ? { pattern: r.pattern, classe: r.classe, categoria: r.categoria } : {},
+  onSave: async (d) => { if (r) await api('PUT', `/ajustes/regras-banco/${r.id}`, { classe: d.classe, categoria: d.categoria }); else await api('POST', '/ajustes/regras-banco', d); toast('Salvo'); loadView(); } });
+async function ajPessoas(b) {
+  const lista = await api('GET', '/bancos/pessoas');
+  b.innerHTML = `<div class="card"><div class="row sp"><h3>Pessoas ignoradas</h3><button class="btn primary" data-act="pes-new">+ Adicionar pessoa</button></div>
+    <p class="small muted">Movimentações do banco com o nome destas pessoas não contam como receita nem despesa (ex.: empréstimos de familiares). Ao adicionar, o histórico já importado é reclassificado; ao remover, volta a contar.</p>
+    ${lista.length ? `<table><tbody>${lista.map((x) => `<tr><td>${esc(x.nome)}</td><td class="act"><button class="btn sm danger" data-act="del-pessoa" data-id="${x.id}">Remover</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Ninguém na lista.</p>'}</div>`;
+}
 async function ajTit(b) {
   const [bk, an] = await Promise.all([api('GET', '/bancos'), api('GET', `/anual?ano=${hoje().slice(0, 4)}`)]);
   const itens = bk.conexoes.flatMap((c) => c.itens);
@@ -629,6 +648,10 @@ const A = {
   'mod-new': () => modForm(null),
   'mod-edit': (el) => modForm(S.mods.find((m) => m.id === el.dataset.id)),
   'mod-del': async (el) => { const m = S.mods.find((x) => x.id === el.dataset.id); if (!confirm(m.custom ? `Excluir a modalidade “${m.nome}”? Os lançamentos dela voltam à classificação automática.` : `Restaurar “${m.nome}” ao padrão?`)) return; await api('DELETE', `/ajustes/modalidades/${m.id}`); toast(m.custom ? 'Excluída' : 'Restaurada'); loadView(); },
+  'rb-new': () => rbForm(null),
+  'rb-edit': (el) => rbForm({ id: el.dataset.id, pattern: el.dataset.p, classe: el.dataset.c, categoria: el.dataset.k }),
+  'rb-del': async (el) => { if (!confirm('Excluir esta regra?')) return; await api('DELETE', `/ajustes/regras-banco/${el.dataset.id}`); toast('Excluída'); loadView(); },
+  'pes-new': () => formModal({ title: 'Adicionar pessoa ignorada', fields: [{ name: 'nome', label: 'Nome como aparece no banco', required: true, hint: 'Pelo menos 4 letras, ex.: Maria Souza' }], onSave: async (d) => { const r = await api('POST', '/bancos/pessoas', d); toast(`${r.reclassificadas} movimentação(ões) reclassificada(s)`); loadView(); } }),
   'regra-new': () => regraForm(null),
   'regra-edit': (el) => regraForm({ id: el.dataset.id, pattern: el.dataset.p, modalidade: el.dataset.m }),
   'regra-del': async (el) => { if (!confirm('Excluir esta regra?')) return; await api('DELETE', `/ajustes/regras/${el.dataset.id}`); toast('Excluída'); loadView(); },

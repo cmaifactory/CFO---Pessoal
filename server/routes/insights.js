@@ -5,7 +5,7 @@ import { bad, HttpError, str, fromCents, today, addMonths, isMonth, descKey, tit
 import { MODALIDADES, MOD_POR_ID, publicMods, modsDoLar, classificarModalidade, carregarRegrasModalidade, aprenderModalidade } from '../modalidades.js';
 import { getTaxas, getNoticias, comparativo } from '../mercado.js';
 import { recorrencias } from './bank.js';
-import { titularPeloNome } from '../sync.js';
+import { titularPeloNome, learnRule } from '../sync.js';
 
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
 const modOf = (m, mapa = null) => (mapa || MOD_POR_ID)[m] || (mapa || MOD_POR_ID).outros || MOD_POR_ID.outros;
@@ -176,6 +176,31 @@ export default function insightsRoutes(ctx) {
     res.json({ ok: true });
   });
 
+  // Regras do banco: descrição -> classe (despesa/receita/interna/ignorada) e categoria.
+  const CLASSES = ['despesa', 'receita', 'interna', 'ignorada'];
+  r.get('/ajustes/regras-banco', async (req, res) => res.json(await db.all('SELECT id, pattern, categoria, classe, hits FROM regras WHERE household_id = ? AND (categoria IS NOT NULL OR classe IS NOT NULL) ORDER BY pattern', hid(req))));
+  r.post('/ajustes/regras-banco', async (req, res) => {
+    const pattern = descKey(str(req.body.pattern, { required: true, name: 'texto', max: 80 }));
+    if (pattern.length < 3) throw bad('Informe pelo menos 3 letras do texto da descrição');
+    const classe = req.body.classe || null; if (classe && !CLASSES.includes(classe)) throw bad('classe inválida');
+    const categoria = str(req.body.categoria, { max: 60 }) || null;
+    if (!classe && !categoria) throw bad('Escolha a classe ou a categoria');
+    await learnRule(db, hid(req), pattern, { categoria, classe });
+    res.status(201).json({ ok: true });
+  });
+  r.put('/ajustes/regras-banco/:id', async (req, res) => {
+    const cur = await db.get('SELECT id FROM regras WHERE id = ? AND household_id = ?', Number(req.params.id), hid(req));
+    if (!cur) throw new HttpError(404, 'Regra não encontrada');
+    const classe = req.body.classe || null; if (classe && !CLASSES.includes(classe)) throw bad('classe inválida');
+    await db.run('UPDATE regras SET classe = ?, categoria = ? WHERE id = ?', classe, str(req.body.categoria, { max: 60 }) || null, cur.id);
+    res.json({ ok: true });
+  });
+  r.delete('/ajustes/regras-banco/:id', async (req, res) => {
+    const cur = await db.get('SELECT id, modalidade FROM regras WHERE id = ? AND household_id = ?', Number(req.params.id), hid(req));
+    if (!cur) throw new HttpError(404, 'Regra não encontrada');
+    if (cur.modalidade == null) await db.run('DELETE FROM regras WHERE id = ?', cur.id); else await db.run('UPDATE regras SET categoria = NULL, classe = NULL WHERE id = ?', cur.id);
+    res.json({ ok: true });
+  });
   // Tudo que está como "Outros" (ou "Outras receitas"), agrupado por descrição, para classificar em massa.
   r.get('/modalidades/outros', async (req, res) => {
     const tipo = req.query.tipo === 'receita' ? 'receita' : 'despesa';
