@@ -124,7 +124,7 @@ const pickMod = (tipo, id) => formModal({ title: 'Modalidade deste lançamento',
   onSave: async (d) => { const r = await api('POST', '/modalidades/definir', { id, tipo, modalidade: d.modalidade }); toast(`${r.atualizados} lançamento(s) atualizado(s)`); loadView(); } });
 
 // ---------- shell ----------
-const NAV = [['visao', 'Visão geral', '▦'], ['pagar', 'Contas a pagar', '🧾'], ['anual', 'Receitas do ano', '📅'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['cartoes', 'Cartões', '💳'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['outros', 'Classificar “Outros”', '🏷️'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
+const NAV = [['visao', 'Visão geral', '▦'], ['pagar', 'Contas a pagar', '🧾'], ['anual', 'Receitas do ano', '📅'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['cartoes', 'Cartões', '💳'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['ajustes', 'Ajustes', '🛠️'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
 
 function render() {
   const app = $('#app');
@@ -139,7 +139,7 @@ function render() {
 const loadView = guard(async () => {
   const v = $('#view');
   v.innerHTML = '<p class="muted">Carregando…</p>';
-  await ({ visao, anual, pagar, despesas, receitas, dividas, bancos, cartoes, investimentos, insights, outros, consultor, conta }[S.view])(v);
+  await ({ visao, anual, pagar, despesas, receitas, dividas, bancos, cartoes, investimentos, insights, ajustes, consultor, conta }[S.view])(v);
 });
 
 function monthBar(title, extra = '') {
@@ -378,13 +378,54 @@ async function outros(v) {
   const d = await api('GET', `/modalidades/outros?tipo=${S.outTipo}&ano=${S.outAno}`);
   const opts = S.mods.filter((m) => m.tipo === S.outTipo && m.id !== (S.outTipo === 'receita' ? 'outras_receitas' : 'outros'));
   const anos = [''].concat(Array.from({ length: 4 }, (_, i) => String(new Date().getFullYear() - i)));
-  v.innerHTML = `<div class="top"><h1>Classificar “Outros”</h1><div class="row"><select id="outTipo" aria-label="Tipo"><option value="despesa" ${S.outTipo === 'despesa' ? 'selected' : ''}>Despesas</option><option value="receita" ${S.outTipo === 'receita' ? 'selected' : ''}>Receitas</option></select>
-    <select id="outAno" aria-label="Ano">${anos.map((a) => `<option value="${a}" ${S.outAno === a ? 'selected' : ''}>${a || 'Todos os anos'}</option>`).join('')}</select></div></div>
+  v.innerHTML = `<div class="row sp" style="margin-bottom:10px"><h3>Classificar “Outros”</h3><div class="row" style="gap:8px;flex-wrap:nowrap"><select id="outTipo" style="width:auto" aria-label="Tipo"><option value="despesa" ${S.outTipo === 'despesa' ? 'selected' : ''}>Despesas</option><option value="receita" ${S.outTipo === 'receita' ? 'selected' : ''}>Receitas</option></select>
+    <select id="outAno" aria-label="Ano" style="width:auto">${anos.map((a) => `<option value="${a}" ${S.outAno === a ? 'selected' : ''}>${a || 'Todos os anos'}</option>`).join('')}</select></div></div>
     <p class="muted small">${d.totalLancamentos} lançamento(s) em “${S.outTipo === 'receita' ? 'Outras receitas' : 'Outros'}”, somando <b>${brl(d.totalValor)}</b>, agrupados pela descrição. Escolha a modalidade: vale para todos com a mesma descrição (de qualquer data) e o app aprende para os próximos.</p>
     ${d.grupos.length ? `<div class="card tablewrap"><table><thead><tr><th>Descrição</th><th class="r">Qtd.</th><th class="r">Total</th><th>Último</th><th>Modalidade</th></tr></thead><tbody>
       ${d.grupos.map((g) => `<tr><td>${esc(g.descricao)}</td><td class="r num">${g.n}</td><td class="r num">${brl(g.total)}</td><td class="num small muted">${fdate(g.ultima)}</td>
         <td><select data-out="${g.id}" aria-label="Modalidade"><option value="">— escolher —</option>${opts.map((m) => `<option value="${m.id}">${m.icone} ${esc(m.nome)}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
       ${d.restantes ? `<p class="small muted">Mostrando os 150 maiores grupos; faltam ${d.restantes}. Classifique estes e a lista renova.</p>` : ''}</div>` : '<div class="card"><p class="muted">Nada em “Outros”. Tudo classificado. 🎉</p></div>'}`;
+}
+
+// ---------- Ajustes (todas as configurações) ----------
+const AJ_TABS = [['mod', '🏷️ Modalidades'], ['regras', '🧠 Regras de classificação'], ['outros', '📦 Classificar “Outros”'], ['tit', '👥 Titulares e nomes']];
+async function ajustes(v) {
+  S.ajTab = S.ajTab || 'mod';
+  v.innerHTML = `<div class="top"><h1>Ajustes</h1></div><div class="row" role="tablist" style="flex-wrap:wrap;margin-bottom:14px">${AJ_TABS.map(([k, l]) => `<button class="btn sm" role="tab" data-act="ajtab" data-t="${k}" aria-pressed="${S.ajTab === k}" ${S.ajTab === k ? 'aria-selected="true"' : ''}>${l}</button>`).join('')}</div><div id="ajbody"></div>`;
+  const b = $('#ajbody');
+  await ({ mod: ajMod, regras: ajRegras, outros, tit: ajTit }[S.ajTab])(b);
+}
+const modTipoLabel = { despesa: 'Despesa', receita: 'Receita' };
+async function ajMod(b) {
+  S.mods = await api('GET', '/modalidades');
+  const linha = (m) => `<tr><td>${chip(m.id)}</td><td class="small">${modTipoLabel[m.tipo] || m.tipo}</td><td class="small muted">${m.custom ? 'criada por você' : m.editada ? 'padrão (editada)' : 'padrão do sistema'}</td>
+    <td class="act"><button class="btn sm" data-act="mod-edit" data-id="${esc(m.id)}">Editar</button> ${m.custom ? `<button class="btn sm danger" data-act="mod-del" data-id="${esc(m.id)}">Excluir</button>` : m.editada ? `<button class="btn sm" data-act="mod-del" data-id="${esc(m.id)}">Restaurar padrão</button>` : ''}</td></tr>`;
+  b.innerHTML = `<div class="card tablewrap"><div class="row sp"><h3>Modalidades</h3><button class="btn primary" data-act="mod-new">+ Nova modalidade</button></div>
+    <p class="small muted">Edite nome, ícone e cor de qualquer uma. As criadas por você podem ser excluídas (os lançamentos delas voltam à classificação automática). As padrão do sistema não podem ser excluídas, só restauradas ao original. Para ensinar o app a usar uma modalidade, crie uma regra na aba “Regras de classificação”.</p>
+    <table><thead><tr><th>Modalidade</th><th>Tipo</th><th>Origem</th><th></th></tr></thead><tbody>${S.mods.map(linha).join('')}</tbody></table></div>`;
+}
+const modFields = (novo) => [{ name: 'nome', label: 'Nome', required: true }, { name: 'icone', label: 'Ícone (um emoji)', hint: 'Ex.: 🐶 🎁 🧾' }, { name: 'cor', label: 'Cor', type: 'color' }].concat(novo ? [{ name: 'tipo', label: 'Tipo', type: 'select', options: ['despesa', 'receita'], labels: { despesa: 'Despesa', receita: 'Receita' } }] : []);
+const modForm = (m) => formModal({ title: m ? `Editar modalidade — ${m.nome}` : 'Nova modalidade', fields: modFields(!m), values: m ? { nome: m.nome, icone: m.icone, cor: m.cor } : { cor: '#4c6ef5', icone: '🏷️' },
+  onSave: async (d) => { if (m) await api('PUT', `/ajustes/modalidades/${m.id}`, d); else await api('POST', '/ajustes/modalidades', d); toast('Salvo'); loadView(); } });
+async function ajRegras(b) {
+  S.mods = await api('GET', '/modalidades');
+  const regras = await api('GET', '/ajustes/regras');
+  const opts = (sel) => S.mods.map((m) => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${m.icone} ${esc(m.nome)} (${m.tipo === 'receita' ? 'receita' : 'despesa'})</option>`).join('');
+  b.innerHTML = `<div class="card tablewrap"><div class="row sp"><h3>Regras de classificação</h3><button class="btn primary" data-act="regra-new">+ Nova regra</button></div>
+    <p class="small muted">Quando a descrição de um lançamento contém o texto da regra, ele recebe a modalidade escolhida. Regras criadas ao classificar um lançamento aparecem aqui. Mudar ou excluir uma regra vale para os próximos lançamentos; os já classificados mantêm a modalidade que têm.</p>
+    ${regras.length ? `<table><thead><tr><th>Texto na descrição</th><th>Modalidade</th><th></th></tr></thead><tbody>${regras.map((x) => `<tr><td>${esc(x.pattern)}</td><td><select data-regra="${x.id}" aria-label="Modalidade">${opts(x.modalidade)}</select></td><td class="act"><button class="btn sm" data-act="regra-edit" data-id="${x.id}" data-p="${esc(x.pattern)}" data-m="${esc(x.modalidade)}">Editar texto</button> <button class="btn sm danger" data-act="regra-del" data-id="${x.id}">Excluir</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhuma regra ainda. Crie uma ou classifique um lançamento.</p>'}</div>`;
+}
+const regraForm = (r) => formModal({ title: r ? 'Editar texto da regra' : 'Nova regra', fields: [{ name: 'pattern', label: 'Texto que aparece na descrição', required: true, hint: 'Ex.: PETZ, ZECA MARCENARIA (mín. 3 letras)' }].concat(r ? [] : [{ name: 'modalidade', label: 'Modalidade', type: 'select', options: S.mods.map((m) => m.id), labels: Object.fromEntries(S.mods.map((m) => [m.id, `${m.icone} ${m.nome} (${m.tipo})`])) }]), values: r ? { pattern: r.pattern } : {},
+  onSave: async (d) => { if (r) await api('PUT', `/ajustes/regras/${r.id}`, { pattern: d.pattern, modalidade: r.modalidade }); else await api('POST', '/ajustes/regras', d); toast('Salvo'); loadView(); } });
+async function ajTit(b) {
+  const [bk, an] = await Promise.all([api('GET', '/bancos'), api('GET', `/anual?ano=${hoje().slice(0, 4)}`)]);
+  const itens = bk.conexoes.flatMap((c) => c.itens);
+  b.innerHTML = `<div class="card"><div class="row sp"><h3>Titular de cada banco</h3><button class="btn sm" data-act="tit-auto">Identificar automaticamente</button></div>
+    <p class="small muted">O titular é lido da Pluggy. Você pode corrigir manualmente; o que for marcado aqui vale para todas as contas do banco.</p>
+    ${itens.length ? `<table><tbody>${itens.map((i) => { const ts = [...new Set(bk.contas.filter((a) => a.item === i.itemId.slice(0, 8)).map((a) => a.titular || ''))]; const atual = ts.length === 1 ? ts[0] : ''; return `<tr><td>${esc(i.nome || i.banco || 'Banco')}<div class="small muted">${esc(i.banco || '')} · ${esc(i.itemId.slice(0, 8))}…</div></td><td class="act"><select data-titular-item="${i.id}" aria-label="Titular">${TITULAR_OPTS.map((t) => `<option value="${t}" ${atual === t ? 'selected' : ''}>${t ? `Titular: ${t}` : 'Titular: definir'}</option>`).join('')}</select></td></tr>`; }).join('')}</tbody></table>` : '<p class="muted">Nenhum banco conectado.</p>'}</div>
+    <div class="card" style="margin-top:14px"><h3>Nomes do casal (apelidos extras)</h3><p class="small muted">Opcional: nomes extras com que cada um aparece em transferências, separados por vírgula. Já detectados: ${an.automatico.length ? an.automatico.map((a) => `${esc(a.nome)} → ${esc(a.titular || '?')}`).join('; ') : 'nenhum ainda'}.</p>
+      <form class="row" id="fnomes" style="gap:10px;flex-wrap:wrap;align-items:end"><label style="flex:1;min-width:220px">Gustavo<input name="Gustavo" value="${esc(an.nomes.Gustavo)}"></label><label style="flex:1;min-width:220px">Jessica<input name="Jessica" value="${esc(an.nomes.Jessica)}"></label><button class="btn primary">Salvar</button></form></div>
+    <p class="small muted" style="margin-top:14px">Pessoas ignoradas, categorias e conexões bancárias ficam em <button class="btn sm" data-act="nav" data-v="bancos">Bancos</button>; exportar dados, trilha e exclusão (LGPD) em <button class="btn sm" data-act="nav" data-v="conta">Conta</button>.</p>`;
 }
 
 async function insights(v) {
@@ -584,6 +625,14 @@ function renderAuth(app) {
 // ---------- ações ----------
 const A = {
   mod: (el) => pickMod(el.dataset.tipo, Number(el.dataset.id)),
+  ajtab: (el) => { S.ajTab = el.dataset.t; loadView(); },
+  'mod-new': () => modForm(null),
+  'mod-edit': (el) => modForm(S.mods.find((m) => m.id === el.dataset.id)),
+  'mod-del': async (el) => { const m = S.mods.find((x) => x.id === el.dataset.id); if (!confirm(m.custom ? `Excluir a modalidade “${m.nome}”? Os lançamentos dela voltam à classificação automática.` : `Restaurar “${m.nome}” ao padrão?`)) return; await api('DELETE', `/ajustes/modalidades/${m.id}`); toast(m.custom ? 'Excluída' : 'Restaurada'); loadView(); },
+  'regra-new': () => regraForm(null),
+  'regra-edit': (el) => regraForm({ id: el.dataset.id, pattern: el.dataset.p, modalidade: el.dataset.m }),
+  'regra-del': async (el) => { if (!confirm('Excluir esta regra?')) return; await api('DELETE', `/ajustes/regras/${el.dataset.id}`); toast('Excluída'); loadView(); },
+  'tit-auto': async () => { const r = await api('POST', '/bancos/titulares-auto', {}); toast(`${r.contas} conta(s) identificada(s)`); loadView(); },
   reclassificar: async () => { const r = await api('POST', '/bancos/reclassificar', {}); toast(`${r.reclassificadas} movimentação(ões) entre cofrinhos/aplicações deixaram de contar como receita/despesa.`); loadView(); },
   ano: (el) => { S.ano = String(Number(S.ano) + Number(el.dataset.n)); loadView(); },
   'boletos-import': () => boletosModal(),
@@ -647,6 +696,8 @@ document.addEventListener('submit', guard(async (e) => {
   await api('PUT', '/anual/nomes', { Gustavo: f.Gustavo.value, Jessica: f.Jessica.value }); toast('Nomes salvos'); loadView();
 }));
 document.addEventListener('change', guard(async (e) => {
+  const rg = e.target.closest('select[data-regra]');
+  if (rg) { await api('PUT', `/ajustes/regras/${rg.dataset.regra}`, { modalidade: rg.value }); toast('Regra atualizada'); return; }
   const ot = e.target.closest('#outTipo, #outAno');
   if (ot) { if (ot.id === 'outTipo') S.outTipo = ot.value; else S.outAno = ot.value; loadView(); return; }
   const oo = e.target.closest('select[data-out]');

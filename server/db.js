@@ -166,6 +166,11 @@ CREATE TABLE IF NOT EXISTS cofrinho_saldos (
 );
 ALTER TABLE cofrinho_saldos ADD COLUMN IF NOT EXISTS pct_cdi INTEGER;
 ALTER TABLE pluggy_items ADD COLUMN IF NOT EXISTS holder_name TEXT;
+CREATE TABLE IF NOT EXISTS modalidades_cfg (
+  household_id BIGINT NOT NULL REFERENCES households(id) ON DELETE CASCADE, id TEXT NOT NULL,
+  nome TEXT NOT NULL, icone TEXT NOT NULL, cor TEXT NOT NULL, tipo TEXT NOT NULL, custom INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (household_id, id)
+);
 CREATE TABLE IF NOT EXISTS titular_nomes (
   id BIGSERIAL PRIMARY KEY, household_id BIGINT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
   titular TEXT NOT NULL, nomes TEXT NOT NULL, UNIQUE (household_id, titular)

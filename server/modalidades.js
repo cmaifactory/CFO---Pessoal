@@ -28,6 +28,12 @@ export const MODALIDADES = [
 ];
 
 export const MOD_POR_ID = Object.fromEntries(MODALIDADES.map((m) => [m.id, m]));
+/** Modalidades do casal: padrão do sistema (com nome/ícone/cor editados) + as criadas por eles. */
+export async function modsDoLar(db, hid) {
+  const m = new Map(publicMods().map((x) => [x.id, { ...x, custom: false }]));
+  for (const r of await db.all('SELECT * FROM modalidades_cfg WHERE household_id = ?', hid)) m.set(r.id, { ...(m.get(r.id) || {}), id: r.id, nome: r.nome, icone: r.icone, cor: r.cor, tipo: r.tipo, custom: !!r.custom, editada: !r.custom });
+  return m;
+}
 export const publicMods = () => MODALIDADES.map(({ re, ...m }) => m);
 
 // Categoria do Pluggy (inglês) como pista quando a descrição não ajuda.

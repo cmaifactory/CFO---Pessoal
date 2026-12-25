@@ -2,19 +2,21 @@
 import { Router } from 'express';
 import { requireAuth } from './auth.js';
 import { bad, HttpError, str, fromCents, today, addMonths, isMonth, descKey, titularOf, normKey, TITULARES } from '../util.js';
-import { MODALIDADES, MOD_POR_ID, publicMods, classificarModalidade, carregarRegrasModalidade, aprenderModalidade } from '../modalidades.js';
+import { MODALIDADES, MOD_POR_ID, publicMods, modsDoLar, classificarModalidade, carregarRegrasModalidade, aprenderModalidade } from '../modalidades.js';
 import { getTaxas, getNoticias, comparativo } from '../mercado.js';
 import { recorrencias } from './bank.js';
 import { titularPeloNome } from '../sync.js';
 
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
-const modOf = (m) => MOD_POR_ID[m] || MOD_POR_ID.outros;
+const modOf = (m, mapa = null) => (mapa || MOD_POR_ID)[m] || (mapa || MOD_POR_ID).outros || MOD_POR_ID.outros;
+const objMods = (map) => Object.fromEntries(map);
 
-export const modalidadeDe = (row, tipo, rules) => (row.modalidade && MOD_POR_ID[row.modalidade] ? row.modalidade : classificarModalidade({ descricao: row.descricao, tipo, categoria: row.categoria }, rules));
+export const modalidadeDe = (row, tipo, rules) => (row.modalidade ? row.modalidade : classificarModalidade({ descricao: row.descricao, tipo, categoria: row.categoria }, rules));
 
 /** Totais por modalidade no mês (e no anterior), para despesas e receitas. */
 export async function resumoModalidades(db, hid, mes) {
   const rules = await carregarRegrasModalidade(db, hid);
+  const mapa = objMods(await modsDoLar(db, hid));
   const ant = addMonths(mes, -1);
   const [desp, rec] = await Promise.all([
     db.all('SELECT id, descricao, valor_cents, categoria, modalidade, competencia FROM expenses WHERE household_id = ? AND competencia IN (?, ?)', hid, mes, ant),
@@ -30,7 +32,7 @@ export async function resumoModalidades(db, hid, mes) {
     }
     const total = [...g.values()].reduce((s, x) => s + x.atual, 0);
     return [...g.values()].filter((x) => x.atual || x.anterior).sort((a, b) => b.atual - a.atual).map((x) => {
-      const m = modOf(x.id);
+      const m = modOf(x.id, mapa);
       return { id: x.id, nome: m.nome, icone: m.icone, cor: m.cor, total: fromCents(x.atual), anterior: fromCents(x.anterior), variacaoPct: x.anterior ? Math.round(((x.atual - x.anterior) / x.anterior) * 1000) / 10 : null, quantidade: x.n, pct: pct(x.atual, total) };
     });
   };
@@ -101,11 +103,11 @@ export async function gerarInsights(db, hid, mes) {
 export default function insightsRoutes(ctx) {
   const r = Router();
   const { db } = ctx;
-  for (const p of ['/modalidades', '/insights', '/investimentos', '/mercado', '/cartoes', '/anual']) r.use(p, requireAuth);
+  for (const p of ['/modalidades', '/insights', '/investimentos', '/mercado', '/cartoes', '/anual', '/ajustes']) r.use(p, requireAuth);
   const hid = (req) => req.user.household_id;
   const mesParam = (v) => { const m = v || today().slice(0, 7); if (!isMonth(m)) throw bad('mês inválido (use AAAA-MM)'); return m; };
 
-  r.get('/modalidades', (_q, res) => res.json(publicMods()));
+  r.get('/modalidades', async (req, res) => res.json([...(await modsDoLar(db, hid(req))).values()]));
   r.get('/modalidades/resumo', async (req, res) => res.json(await resumoModalidades(db, hid(req), mesParam(req.query.mes))));
   r.get('/modalidades/mapa', async (req, res) => { // modalidade de cada despesa/receita do mês (para as listas)
     const mes = mesParam(req.query.mes), rules = await carregarRegrasModalidade(db, hid(req));
@@ -113,6 +115,67 @@ export default function insightsRoutes(ctx) {
     const i = await db.all(`SELECT id, descricao, modalidade FROM incomes WHERE household_id = ? AND substr(data,1,7) = ?`, hid(req), mes);
     res.json({ despesas: Object.fromEntries(d.map((x) => [x.id, modalidadeDe(x, 'despesa', rules)])), receitas: Object.fromEntries(i.map((x) => [x.id, modalidadeDe(x, 'receita', rules)])) });
   });
+  // ---- Ajustes: modalidades (criar/editar/excluir) e regras de classificação ----
+  const corOk = (c) => (/^#[0-9a-fA-F]{6}$/.test(c || '') ? c : '#868e96');
+  r.post('/ajustes/modalidades', async (req, res) => {
+    const nome = str(req.body.nome, { required: true, name: 'nome', max: 40 }), icone = str(req.body.icone, { max: 8 }) || '🏷️';
+    const tipo = req.body.tipo === 'receita' ? 'receita' : 'despesa';
+    const id = `c_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    await db.run('INSERT INTO modalidades_cfg (household_id, id, nome, icone, cor, tipo, custom) VALUES (?,?,?,?,?,?,1)', hid(req), id, nome, icone, corOk(req.body.cor), tipo);
+    res.status(201).json({ id });
+  });
+  r.put('/ajustes/modalidades/:id', async (req, res) => {
+    const mapa = await modsDoLar(db, hid(req)), cur = mapa.get(req.params.id);
+    if (!cur) throw new HttpError(404, 'Modalidade não encontrada');
+    const nome = str(req.body.nome, { required: true, name: 'nome', max: 40 }), icone = str(req.body.icone, { max: 8 }) || cur.icone;
+    await db.run('DELETE FROM modalidades_cfg WHERE household_id = ? AND id = ?', hid(req), cur.id);
+    await db.run('INSERT INTO modalidades_cfg (household_id, id, nome, icone, cor, tipo, custom) VALUES (?,?,?,?,?,?,?)', hid(req), cur.id, nome, icone, corOk(req.body.cor || cur.cor), cur.tipo, cur.custom ? 1 : 0);
+    res.json({ ok: true });
+  });
+  // Criada por você: exclui (lançamentos e regras voltam à classificação automática). Padrão do sistema: só restaura o original.
+  r.delete('/ajustes/modalidades/:id', async (req, res) => {
+    const id = req.params.id, cur = (await modsDoLar(db, hid(req))).get(id);
+    if (!cur) throw new HttpError(404, 'Modalidade não encontrada');
+    if (!cur.custom) {
+      if (!cur.editada) throw bad('Esta é uma modalidade padrão do sistema: não pode ser excluída (você pode editar nome, ícone e cor).');
+      await db.run('DELETE FROM modalidades_cfg WHERE household_id = ? AND id = ?', hid(req), id);
+      return res.json({ ok: true, restaurada: true });
+    }
+    await db.tx(async (tx) => {
+      await tx.run('UPDATE expenses SET modalidade = NULL WHERE household_id = ? AND modalidade = ?', hid(req), id);
+      await tx.run('UPDATE incomes SET modalidade = NULL WHERE household_id = ? AND modalidade = ?', hid(req), id);
+      await tx.run('DELETE FROM regras WHERE household_id = ? AND modalidade = ? AND categoria IS NULL AND classe IS NULL', hid(req), id);
+      await tx.run('UPDATE regras SET modalidade = NULL WHERE household_id = ? AND modalidade = ?', hid(req), id);
+      await tx.run('DELETE FROM modalidades_cfg WHERE household_id = ? AND id = ?', hid(req), id);
+    });
+    res.json({ ok: true });
+  });
+  r.get('/ajustes/regras', async (req, res) => res.json(await db.all('SELECT id, pattern, modalidade FROM regras WHERE household_id = ? AND modalidade IS NOT NULL ORDER BY pattern', hid(req))));
+  r.post('/ajustes/regras', async (req, res) => {
+    const pattern = descKey(str(req.body.pattern, { required: true, name: 'texto', max: 80 })), modalidade = str(req.body.modalidade, { required: true, name: 'modalidade', max: 30 });
+    if (pattern.length < 3) throw bad('Informe pelo menos 3 letras do texto da descrição');
+    if (!(await modsDoLar(db, hid(req))).has(modalidade)) throw bad('modalidade inválida');
+    await aprenderModalidade(db, hid(req), pattern, modalidade);
+    res.status(201).json({ ok: true });
+  });
+  r.put('/ajustes/regras/:id', async (req, res) => {
+    const modalidade = str(req.body.modalidade, { required: true, name: 'modalidade', max: 30 });
+    if (!(await modsDoLar(db, hid(req))).has(modalidade)) throw bad('modalidade inválida');
+    const cur = await db.get('SELECT id, pattern FROM regras WHERE id = ? AND household_id = ?', Number(req.params.id), hid(req));
+    if (!cur) throw new HttpError(404, 'Regra não encontrada');
+    const pattern = req.body.pattern ? descKey(str(req.body.pattern, { name: 'texto', max: 80 })) : cur.pattern;
+    if (pattern.length < 3) throw bad('Informe pelo menos 3 letras do texto da descrição');
+    if (pattern !== cur.pattern && await db.get('SELECT 1 x FROM regras WHERE household_id = ? AND pattern = ?', hid(req), pattern)) throw bad('Já existe uma regra com esse texto');
+    await db.run('UPDATE regras SET pattern = ?, modalidade = ? WHERE id = ?', pattern, modalidade, cur.id);
+    res.json({ ok: true });
+  });
+  r.delete('/ajustes/regras/:id', async (req, res) => {
+    const cur = await db.get('SELECT id, categoria, classe FROM regras WHERE id = ? AND household_id = ?', Number(req.params.id), hid(req));
+    if (!cur) throw new HttpError(404, 'Regra não encontrada');
+    if (cur.categoria == null && cur.classe == null) await db.run('DELETE FROM regras WHERE id = ?', cur.id); else await db.run('UPDATE regras SET modalidade = NULL WHERE id = ?', cur.id);
+    res.json({ ok: true });
+  });
+
   // Tudo que está como "Outros" (ou "Outras receitas"), agrupado por descrição, para classificar em massa.
   r.get('/modalidades/outros', async (req, res) => {
     const tipo = req.query.tipo === 'receita' ? 'receita' : 'despesa';
@@ -136,7 +199,7 @@ export default function insightsRoutes(ctx) {
   // Corrige a modalidade de um lançamento e aprende para os próximos com a mesma descrição.
   r.post('/modalidades/definir', async (req, res) => {
     const modalidade = str(req.body.modalidade, { required: true, name: 'modalidade', max: 30 });
-    if (!MOD_POR_ID[modalidade]) throw bad('modalidade inválida');
+    if (!(await modsDoLar(db, hid(req))).has(modalidade)) throw bad('modalidade inválida');
     const tabela = req.body.tipo === 'receita' ? 'incomes' : 'expenses';
     const id = Number(req.body.id);
     const row = await db.get(`SELECT id, descricao FROM ${tabela} WHERE id = ? AND household_id = ?`, id, hid(req));
@@ -205,7 +268,7 @@ export default function insightsRoutes(ctx) {
   r.get('/anual', async (req, res) => {
     const h = hid(req), ano = String(req.query.ano || today().slice(0, 4));
     if (!/^\d{4}$/.test(ano)) throw bad('ano inválido');
-    const rules = await carregarRegrasModalidade(db, h);
+    const rules = await carregarRegrasModalidade(db, h), mapaM = objMods(await modsDoLar(db, h));
     const desp = await db.all(`SELECT e.descricao, e.valor_cents, e.competencia, e.categoria, e.modalidade, COALESCE(e.titular, a1.titular, a2.titular) titular
       FROM expenses e LEFT JOIN bank_transactions t ON t.id = e.bank_tx_id LEFT JOIN bank_accounts a1 ON a1.id = t.account_id
       LEFT JOIN bank_bills b ON 'bill:' || b.pluggy_id = e.external_key LEFT JOIN bank_accounts a2 ON a2.id = b.account_id
@@ -247,7 +310,7 @@ export default function insightsRoutes(ctx) {
     const conv = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { receitas: fromCents(v.receitas), despesas: fromCents(v.despesas), saldo: fromCents(v.receitas - v.despesas) }]));
     const sem = await db.all(`SELECT id, name, number FROM bank_accounts WHERE household_id = ? AND titular IS NULL ORDER BY name`, h);
     res.json({ ano, totais: conv(totais), meses: meses.map((m) => ({ mes: m.mes, ...conv(m.por) })),
-      modalidades: Object.fromEntries(chaves.map((k) => { const tot = [...mods[k].values()].reduce((s, x) => s + x, 0); return [k, [...mods[k]].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id, c]) => { const m = modOf(id); return { id, nome: m.nome, icone: m.icone, cor: m.cor, total: fromCents(c), pct: pct(c, tot) }; })]; })),
+      modalidades: Object.fromEntries(chaves.map((k) => { const tot = [...mods[k].values()].reduce((s, x) => s + x, 0); return [k, [...mods[k]].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id, c]) => { const m = modOf(id, mapaM); return { id, nome: m.nome, icone: m.icone, cor: m.cor, total: fromCents(c), pct: pct(c, tot) }; })]; })),
       nomes: { Gustavo: manuais.Gustavo || '', Jessica: manuais.Jessica || '' }, automatico: holders.map((x) => ({ nome: x.holder_name, titular: titularPeloNome(x.holder_name) })), entreVoces: { Gustavo: { n: entreVoces.Gustavo.n, total: fromCents(entreVoces.Gustavo.total) }, Jessica: { n: entreVoces.Jessica.n, total: fromCents(entreVoces.Jessica.total) } },
       proprias: { Gustavo: { n: proprias.Gustavo.n, total: fromCents(proprias.Gustavo.total) }, Jessica: { n: proprias.Jessica.n, total: fromCents(proprias.Jessica.total) } },
       semTitular: await receitasSemTitular(h), lancamentosSemTitular: pend, contasSemTitular: sem.map((a) => `${String(a.name || '').trim()} ${a.number || ''}`.trim()) });
@@ -256,7 +319,7 @@ export default function insightsRoutes(ctx) {
   // ---- Cartões de crédito ----
   r.get('/cartoes', async (req, res) => {
     const h = hid(req), mes = mesParam(req.query.mes), ant = addMonths(mes, -1);
-    const rules = await carregarRegrasModalidade(db, h);
+    const rules = await carregarRegrasModalidade(db, h), mapaM = objMods(await modsDoLar(db, h));
     const cards = await db.all(`SELECT a.*, i.connector_name banco FROM bank_accounts a JOIN pluggy_items i ON i.id = a.item_row_id WHERE a.household_id = ? AND a.type = 'CREDIT' ORDER BY a.name`, h);
     const out = [];
     for (const c of cards) {
@@ -271,7 +334,7 @@ export default function insightsRoutes(ctx) {
       out.push({ id: Number(c.id), nome: String(c.name || 'Cartão').trim(), final: c.number, banco: c.banco, faturaAtual: c.balance_cents == null ? null : fromCents(c.balance_cents),
         limite: limite == null ? null : fromCents(limite), disponivel: disp == null ? null : fromCents(disp), usoPct: limite ? Math.round(((limite - (disp ?? 0)) / limite) * 1000) / 10 : null,
         vencimento: c.card_due_date, fechamento: c.card_close_date, comprasMes: fromCents(totalMes), comprasMesAnterior: fromCents(soma(anterior)), quantidadeMes: atual.length,
-        porModalidade: [...g].sort((a, b) => b[1] - a[1]).map(([id, cents]) => { const m = modOf(id); return { id, nome: m.nome, icone: m.icone, cor: m.cor, total: fromCents(cents), pct: pct(cents, totalMes) }; }),
+        porModalidade: [...g].sort((a, b) => b[1] - a[1]).map(([id, cents]) => { const m = modOf(id, mapaM); return { id, nome: m.nome, icone: m.icone, cor: m.cor, total: fromCents(cents), pct: pct(cents, totalMes) }; }),
         maiores: [...atual].sort((a, b) => Number(b.valor_cents) - Number(a.valor_cents)).slice(0, 8).map((t) => ({ data: t.data, descricao: t.descricao, valor: fromCents(t.valor_cents) })),
         faturas: faturas.map((f) => ({ vencimento: f.due_date, total: fromCents(f.total_cents) })) });
     }

@@ -503,3 +503,35 @@ test('Classificar "Outros": agrupa por descrição e classifica em massa', async
     assert.ok(!o.grupos.some((x) => x.descricao === 'Zeca Marcenaria'));
   } finally { await X.close(); }
 });
+
+test('Ajustes: criar, editar e excluir modalidades e regras', async () => {
+  const X = await startApp(fake);
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Aj', email: 'aj@x.com', senha: SENHA });
+    const c = await CX.post('/api/ajustes/modalidades', { nome: 'Pets', icone: '🐶', cor: '#ff0000', tipo: 'despesa' });
+    assert.equal(c.status, 201); const id = c.body.id;
+    assert.ok((await CX.get('/api/modalidades')).body.some((m) => m.id === id && m.custom && m.nome === 'Pets'));
+    assert.equal((await CX.post('/api/ajustes/regras', { pattern: 'Petz Vila', modalidade: id })).status, 201);
+    await CX.post('/api/despesas', { descricao: 'PETZ VILA 123', valor: 80, vencimento: '2027-03-01', pago: true });
+    let m = (await CX.get('/api/modalidades/mapa?mes=2027-03')).body;
+    assert.ok(Object.values(m.despesas).includes(id));
+    assert.equal((await CX.put(`/api/ajustes/modalidades/${id}`, { nome: 'Bichos', icone: '🐱', cor: '#00ff00' })).status, 200);
+    assert.equal((await CX.get('/api/modalidades')).body.find((x) => x.id === id).nome, 'Bichos');
+    const rg = (await CX.get('/api/ajustes/regras')).body[0];
+    assert.equal((await CX.put(`/api/ajustes/regras/${rg.id}`, { modalidade: 'lazer' })).status, 200);
+    assert.equal((await CX.put(`/api/ajustes/regras/${rg.id}`, { modalidade: 'nao_existe' })).status, 400);
+    // padrão do sistema: edita, restaura, mas não exclui
+    assert.equal((await CX.del('/api/ajustes/modalidades/moradia')).status, 400);
+    await CX.put('/api/ajustes/modalidades/moradia', { nome: 'Casa', icone: '🏠', cor: '#123456' });
+    assert.equal((await CX.get('/api/modalidades')).body.find((x) => x.id === 'moradia').nome, 'Casa');
+    assert.equal((await CX.del('/api/ajustes/modalidades/moradia')).body.restaurada, true);
+    // excluir a criada: lançamentos e regras voltam ao automático
+    await CX.post('/api/modalidades/definir', { id: Number(Object.keys(m.despesas)[0]), tipo: 'despesa', modalidade: id });
+    assert.equal((await CX.del(`/api/ajustes/modalidades/${id}`)).status, 200);
+    assert.ok(!(await CX.get('/api/modalidades')).body.some((x) => x.id === id));
+    m = (await CX.get('/api/modalidades/mapa?mes=2027-03')).body;
+    assert.ok(!Object.values(m.despesas).includes(id));
+    assert.equal((await CX.get('/api/ajustes/regras')).body.length, 0);
+  } finally { await X.close(); }
+});
