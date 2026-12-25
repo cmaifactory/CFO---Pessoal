@@ -218,8 +218,9 @@ export default function insightsRoutes(ctx) {
       const k = chave(i.titular);
       if (outro[k]) {
         const d = normKey(i.descricao);
-        if (aliases(outro[k]).some((a) => d.includes(a))) { entreVoces[k].n++; entreVoces[k].total += Number(i.valor_cents); continue; }
-        if (aliases(k).some((a) => d.includes(a))) { proprias[k].n++; proprias[k].total += Number(i.valor_cents); continue; } // transferência entre as próprias contas
+        if (/ (LTDA|EIRELI|MEI|EPP) /.test(d)) { /* pessoa jurídica (ex.: pró-labore da empresa da Jessica): conta como receita */ }
+        else if (aliases(outro[k]).some((a) => d.includes(a))) { entreVoces[k].n++; entreVoces[k].total += Number(i.valor_cents); continue; }
+        else if (aliases(k).some((a) => d.includes(a))) { proprias[k].n++; proprias[k].total += Number(i.valor_cents); continue; } // transferência entre as próprias contas
       }
       const m = meses[Number(i.competencia.slice(5)) - 1]; m.por[k].receitas += Number(i.valor_cents); totais[k].receitas += Number(i.valor_cents); if (k === 'Sem titular') pend.receitas++;
     }

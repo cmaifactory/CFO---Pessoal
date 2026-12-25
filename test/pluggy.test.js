@@ -480,5 +480,9 @@ test('Titular automático pela identidade do banco e descarte entre o casal', as
     await CX.post('/api/receitas', { descricao: 'Pix recebido Cliente Z', valor: 2000, data: '2027-07-02', titular: 'Gustavo' });
     const a = (await CX.get('/api/anual?ano=2027')).body;
     assert.equal(a.totais.Gustavo.receitas, 2000); assert.equal(a.entreVoces.Gustavo.total, 900);
+    await CX.post('/api/receitas', { descricao: 'Pix recebido JESSICA MARTINS MARTILDES CUNHA LTDA', valor: 4000, data: '2027-07-05', titular: 'Gustavo' }); // PJ: conta
+    await CX.post('/api/receitas', { descricao: 'Pix recebido JESSICA MARTINS MARTILDES CUNHA LTDA', valor: 6000, data: '2027-07-06', titular: 'Jessica' }); // pró-labore: conta
+    const b = (await CX.get('/api/anual?ano=2027')).body;
+    assert.equal(b.totais.Gustavo.receitas, 6000); assert.equal(b.totais.Jessica.receitas, 6000); assert.equal(b.entreVoces.Gustavo.total, 900); assert.equal(b.proprias.Jessica.total, 0);
   } finally { await X.close(); }
 });
