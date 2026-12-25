@@ -124,7 +124,7 @@ const pickMod = (tipo, id) => formModal({ title: 'Modalidade deste lançamento',
   onSave: async (d) => { const r = await api('POST', '/modalidades/definir', { id, tipo, modalidade: d.modalidade }); toast(`${r.atualizados} lançamento(s) atualizado(s)`); loadView(); } });
 
 // ---------- shell ----------
-const NAV = [['visao', 'Visão geral', '▦'], ['pagar', 'Contas a pagar', '🧾'], ['anual', 'Visão anual', '📅'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['cartoes', 'Cartões', '💳'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
+const NAV = [['visao', 'Visão geral', '▦'], ['pagar', 'Contas a pagar', '🧾'], ['anual', 'Receitas do ano', '📅'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['cartoes', 'Cartões', '💳'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
 
 function render() {
   const app = $('#app');
@@ -194,29 +194,23 @@ async function visao(v) {
     </div>`;
 }
 
-// ---------- Visão anual por titular ----------
+// ---------- Visão anual por titular (por enquanto, só receitas) ----------
 async function anual(v) {
-  await loadMods();
   S.ano = S.ano || hoje().slice(0, 4);
   const d = await api('GET', `/anual?ano=${S.ano}`);
-  const pessoas = ['Gustavo', 'Jessica', 'Compartilhada', 'Sem titular'].filter((k) => k !== 'Compartilhada' && k !== 'Sem titular' || d.totais[k].receitas || d.totais[k].despesas);
+  const pessoas = ['Gustavo', 'Jessica', 'Compartilhada', 'Sem titular'].filter((k) => k === 'Gustavo' || k === 'Jessica' || d.totais[k].receitas);
   const cor = { Gustavo: '#2563eb', Jessica: '#db2777', Compartilhada: '#7c3aed', 'Sem titular': '#6b7280' };
-  const tot = pessoas.reduce((s, k) => ({ r: s.r + d.totais[k].receitas, d: s.d + d.totais[k].despesas }), { r: 0, d: 0 });
-  const pend = d.lancamentosSemTitular.despesas + d.lancamentosSemTitular.receitas;
-  v.innerHTML = `<div class="top"><h1>Visão anual <span class="small muted">${S.ano}</span></h1><div class="row"><button class="btn sm" data-act="ano" data-n="-1" aria-label="Ano anterior">‹</button><b>${S.ano}</b><button class="btn sm" data-act="ano" data-n="1" aria-label="Próximo ano">›</button></div></div>
-    ${pend || d.contasSemTitular.length ? `<div class="ins dica"><i aria-hidden="true">⚠️</i><div><b>${d.contasSemTitular.length ? `${d.contasSemTitular.length} conta(s) do banco sem titular` : ''}${d.contasSemTitular.length && pend ? ' · ' : ''}${pend ? `${d.lancamentosSemTitular.despesas} despesa(s) e ${d.lancamentosSemTitular.receitas} receita(s) sem titular` : ''}</b>
-      <div class="small muted">Defina o titular de cada banco em <b>Bancos</b> (lista “Titular” ao lado de cada banco conectado), e dos lançamentos manuais ao editá-los. Eles aparecem como "Sem titular" até lá.</div></div></div>` : ''}
-    <div class="grid g4" style="margin-top:10px">${pessoas.map((k) => `<div class="card kpi" style="border-top:4px solid ${cor[k]}"><div class="label">${esc(k)}</div>
-      <div class="small muted">Receitas</div><div class="num ok" style="font-weight:700">${brl(d.totais[k].receitas)}</div>
-      <div class="small muted">Despesas</div><div class="num" style="font-weight:700">${brl(d.totais[k].despesas)}</div>
-      <div class="small muted">Saldo do ano</div><div class="num ${d.totais[k].saldo < 0 ? 'bad' : 'ok'}" style="font-weight:700">${brl(d.totais[k].saldo)}</div></div>`).join('')}
-      <div class="card kpi" style="border-top:4px solid var(--ink)"><div class="label">Casal (total)</div><div class="small muted">Receitas</div><div class="num ok" style="font-weight:700">${brl(tot.r)}</div><div class="small muted">Despesas</div><div class="num" style="font-weight:700">${brl(tot.d)}</div><div class="small muted">Saldo do ano</div><div class="num ${tot.r - tot.d < 0 ? 'bad' : 'ok'}" style="font-weight:700">${brl(tot.r - tot.d)}</div></div></div>
-    <div class="card tablewrap" style="margin-top:14px"><h3>Mês a mês</h3><table style="font-size:.8rem"><thead><tr><th rowspan="2">Mês</th>${pessoas.map((k) => `<th colspan="2" class="r" style="color:${cor[k]}">${esc(k)}</th>`).join('')}<th colspan="2" class="r">Casal</th></tr>
-      <tr>${[...pessoas, 'Casal'].map(() => '<th class="r small">Receitas</th><th class="r small">Despesas</th>').join('')}</tr></thead><tbody>
-      ${d.meses.map((m) => { const r = pessoas.reduce((s, k) => s + m[k].receitas, 0), dd = pessoas.reduce((s, k) => s + m[k].despesas, 0); return `<tr><td>${mshort(m.mes)}</td>${pessoas.map((k) => `<td class="r num ok">${m[k].receitas ? brl(m[k].receitas) : '—'}</td><td class="r num">${m[k].despesas ? brl(m[k].despesas) : '—'}</td>`).join('')}<td class="r num ok"><b>${r ? brl(r) : '—'}</b></td><td class="r num"><b>${dd ? brl(dd) : '—'}</b></td></tr>`; }).join('')}
-      <tr><td><b>Ano</b></td>${pessoas.map((k) => `<td class="r num ok"><b>${brl(d.totais[k].receitas)}</b></td><td class="r num"><b>${brl(d.totais[k].despesas)}</b></td>`).join('')}<td class="r num ok"><b>${brl(tot.r)}</b></td><td class="r num"><b>${brl(tot.d)}</b></td></tr></tbody></table></div>
-    <div class="grid g2" style="margin-top:14px">${pessoas.filter((k) => d.modalidades[k].length).map((k) => `<div class="card"><h3 style="color:${cor[k]}">Onde ${esc(k)} mais gastou em ${S.ano}</h3>${d.modalidades[k].map((m) => `<div class="mrow"><span class="mico" style="--c:${esc(m.cor)}" aria-hidden="true">${m.icone}</span><div class="mbody"><div class="row sp"><b>${esc(m.nome)}</b><span class="num">${brl(m.total)}</span></div><div class="bar"><span style="width:${m.pct}%;background:${esc(m.cor)}"></span></div><div class="small muted">${m.pct}%</div></div></div>`).join('')}</div>`).join('')}</div>
-    <p class="muted small" style="margin-top:14px">Transferências entre as contas do casal não entram (são movimentação interna). Faturas de cartão contam para o titular do cartão; despesas e receitas lançadas à mão contam para o titular escolhido no lançamento.</p>`;
+  const total = pessoas.reduce((s, k) => s + d.totais[k].receitas, 0);
+  const pend = d.lancamentosSemTitular.receitas;
+  v.innerHTML = `<div class="top"><h1>Receitas do ano <span class="small muted">${S.ano}</span></h1><div class="row"><button class="btn sm" data-act="ano" data-n="-1" aria-label="Ano anterior">‹</button><b>${S.ano}</b><button class="btn sm" data-act="ano" data-n="1" aria-label="Próximo ano">›</button></div></div>
+    ${pend || d.contasSemTitular.length ? `<div class="ins dica"><i aria-hidden="true">⚠️</i><div><b>${d.contasSemTitular.length ? `${d.contasSemTitular.length} conta(s) do banco sem titular` : ''}${d.contasSemTitular.length && pend ? ' · ' : ''}${pend ? `${pend} receita(s) sem titular` : ''}</b>
+      <div class="small muted">Defina o titular de cada banco em <b>Bancos</b> (lista “Titular” ao lado de cada banco conectado) e dos lançamentos manuais ao editá-los. Até lá, aparecem em “Sem titular”.</div></div></div>` : ''}
+    <div class="grid g4" style="margin-top:10px">${pessoas.map((k) => `<div class="card kpi" style="border-top:4px solid ${cor[k]}"><div class="label">${esc(k)}</div><div class="value num ok">${brl(d.totais[k].receitas)}</div><div class="small muted">${total ? Math.round((d.totais[k].receitas / total) * 1000) / 10 : 0}% das receitas do ano</div></div>`).join('')}
+      <div class="card kpi" style="border-top:4px solid var(--ink)"><div class="label">Casal (total)</div><div class="value num ok">${brl(total)}</div><div class="small muted">receitas de ${S.ano}</div></div></div>
+    <div class="card tablewrap" style="margin-top:14px"><h3>Receitas mês a mês</h3><table><thead><tr><th>Mês</th>${pessoas.map((k) => `<th class="r" style="color:${cor[k]}">${esc(k)}</th>`).join('')}<th class="r">Casal</th></tr></thead><tbody>
+      ${d.meses.map((m) => { const r = pessoas.reduce((s, k) => s + m[k].receitas, 0); return `<tr><td>${mlabel(m.mes)}</td>${pessoas.map((k) => `<td class="r num ${m[k].receitas ? 'ok' : 'muted'}">${m[k].receitas ? brl(m[k].receitas) : '—'}</td>`).join('')}<td class="r num ok"><b>${r ? brl(r) : '—'}</b></td></tr>`; }).join('')}
+      <tr><td><b>Ano</b></td>${pessoas.map((k) => `<td class="r num ok"><b>${brl(d.totais[k].receitas)}</b></td>`).join('')}<td class="r num ok"><b>${brl(total)}</b></td></tr></tbody></table></div>
+    <p class="muted small" style="margin-top:14px">Por enquanto só receitas. Transferências entre as contas do casal não entram (são movimentação interna). Receitas do banco contam para o titular da conta; receitas lançadas à mão contam para o titular escolhido no lançamento.</p>`;
 }
 
 // ---------- Importar boletos (DDA) ----------
