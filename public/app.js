@@ -210,6 +210,9 @@ async function anual(v) {
     <div class="card tablewrap" style="margin-top:14px"><h3>Receitas mês a mês</h3><table><thead><tr><th>Mês</th>${pessoas.map((k) => `<th class="r" style="color:${cor[k]}">${esc(k)}</th>`).join('')}<th class="r">Casal</th></tr></thead><tbody>
       ${d.meses.map((m) => { const r = pessoas.reduce((s, k) => s + m[k].receitas, 0); return `<tr><td>${mlabel(m.mes)}</td>${pessoas.map((k) => `<td class="r num ${m[k].receitas ? 'ok' : 'muted'}">${m[k].receitas ? brl(m[k].receitas) : '—'}</td>`).join('')}<td class="r num ok"><b>${r ? brl(r) : '—'}</b></td></tr>`; }).join('')}
       <tr><td><b>Ano</b></td>${pessoas.map((k) => `<td class="r num ok"><b>${brl(d.totais[k].receitas)}</b></td>`).join('')}<td class="r num ok"><b>${brl(total)}</b></td></tr></tbody></table></div>
+    ${d.semTitular.length ? `<div class="card tablewrap" style="margin-top:14px"><h3>Receitas ainda sem titular <span class="small muted">(agrupadas pela descrição)</span></h3><table><thead><tr><th>Descrição</th><th>Origem</th><th class="r">Qtd.</th><th class="r">Total</th><th>De quem é?</th></tr></thead><tbody>
+      ${d.semTitular.map((x) => `<tr><td>${esc(x.descricao)}</td><td class="small muted">${esc(x.origem)}</td><td class="r num">${x.n}</td><td class="r num ok">${brl(x.total)}</td><td><select data-rec-titular="${esc(x.chave)}" aria-label="Titular">${TITULAR_OPTS.map((t) => `<option value="${t}">${t || '— escolher —'}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
+      <p class="small muted">Escolher o titular vale para todas as receitas com essa mesma descrição (de qualquer ano) que ainda estão sem dono. Receitas que vêm de contas bancárias seguem o titular da conta.</p></div>` : ''}
     <p class="muted small" style="margin-top:14px">Por enquanto só receitas. Transferências entre as contas do casal não entram (são movimentação interna). Receitas do banco contam para o titular da conta; receitas lançadas à mão contam para o titular escolhido no lançamento.</p>`;
 }
 
@@ -614,6 +617,8 @@ document.addEventListener('click', (e) => {
 });
 // Mudança de classe/categoria de uma transação bancária: reclassifica e aprende.
 document.addEventListener('change', guard(async (e) => {
+  const rt = e.target.closest('select[data-rec-titular]');
+  if (rt) { if (!rt.value) return; const r = await api('POST', '/anual/receitas-titular', { chave: rt.dataset.recTitular, titular: rt.value }); toast(`${r.atualizadas} receita(s) atribuída(s) a ${rt.value}`); loadView(); return; }
   const titI = e.target.closest('select[data-titular-item]');
   if (titI) { const r = await api('PUT', `/bancos/itens/${titI.dataset.titularItem}/titular`, { titular: titI.value }); toast(`Titular aplicado a ${r.contas} conta(s)`); loadView(); return; }
   const tit = e.target.closest('select[data-titular]');

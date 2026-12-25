@@ -422,3 +422,21 @@ test('Titular por banco conectado vale para todas as contas do item', async () =
     assert.equal((await CX.put(`/api/bancos/itens/${it}/titular`, { titular: 'Zé' })).status, 400);
   } finally { await X.close(); }
 });
+
+test('Receitas sem titular: agrupadas por descrição e atribuídas em massa', async () => {
+  const X = await startApp(fake);
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Teo', email: 'teo@x.com', senha: SENHA });
+    for (const d of ['2027-01-05', '2027-02-05', '2026-12-05']) await CX.post('/api/receitas', { descricao: 'Salário Gustavo', valor: 5000, data: d });
+    await CX.post('/api/receitas', { descricao: 'Freela', valor: 800, data: '2027-03-01' });
+    let a = (await CX.get('/api/anual?ano=2027')).body;
+    const g = a.semTitular.find((x) => x.descricao === 'Salário Gustavo');
+    assert.equal(g.n, 3); assert.equal(g.total, 15000);
+    const r = await CX.post('/api/anual/receitas-titular', { chave: g.chave, titular: 'Gustavo' });
+    assert.equal(r.body.atualizadas, 3);
+    a = (await CX.get('/api/anual?ano=2027')).body;
+    assert.equal(a.totais.Gustavo.receitas, 10000); assert.equal(a.totais['Sem titular'].receitas, 800);
+    assert.ok(!a.semTitular.some((x) => x.descricao === 'Salário Gustavo'));
+  } finally { await X.close(); }
+});

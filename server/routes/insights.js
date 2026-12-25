@@ -1,7 +1,7 @@
 // Modalidades, insights financeiros, investimentos e dados de mercado.
 import { Router } from 'express';
 import { requireAuth } from './auth.js';
-import { bad, HttpError, str, fromCents, today, addMonths, isMonth, descKey } from '../util.js';
+import { bad, HttpError, str, fromCents, today, addMonths, isMonth, descKey, titularOf } from '../util.js';
 import { MODALIDADES, MOD_POR_ID, publicMods, classificarModalidade, carregarRegrasModalidade, aprenderModalidade } from '../modalidades.js';
 import { getTaxas, getNoticias, comparativo } from '../mercado.js';
 import { recorrencias } from './bank.js';
@@ -154,6 +154,23 @@ export default function insightsRoutes(ctx) {
     res.json({ ok: true });
   });
 
+  // Receitas sem titular (nem no lançamento, nem na conta do banco), agrupadas por descrição.
+  const receitasSemTitular = async (h) => {
+    const rows = await db.all(`SELECT i.id, i.descricao, i.valor_cents, i.origem, substr(i.data,1,4) ano FROM incomes i LEFT JOIN bank_transactions t ON t.id = i.bank_tx_id LEFT JOIN bank_accounts a ON a.id = t.account_id
+      WHERE i.household_id = ? AND i.titular IS NULL AND a.titular IS NULL`, h);
+    const g = new Map();
+    for (const x of rows) { const k = descKey(x.descricao); const y = g.get(k) || { chave: k, descricao: x.descricao, n: 0, total: 0, origem: x.origem }; y.n++; y.total += Number(x.valor_cents); g.set(k, y); }
+    return [...g.values()].sort((a, b) => b.total - a.total).slice(0, 40).map((y) => ({ ...y, total: fromCents(y.total) }));
+  };
+  // Atribui um titular a todas as receitas sem titular que tenham a mesma descrição.
+  r.post('/anual/receitas-titular', async (req, res) => {
+    const chave = str(req.body.chave, { required: true, name: 'descrição', max: 100 }), t = titularOf(req.body.titular);
+    const rows = await db.all(`SELECT i.id, i.descricao FROM incomes i LEFT JOIN bank_transactions x ON x.id = i.bank_tx_id LEFT JOIN bank_accounts a ON a.id = x.account_id WHERE i.household_id = ? AND i.titular IS NULL AND a.titular IS NULL`, hid(req));
+    const ids = rows.filter((x) => descKey(x.descricao) === chave).map((x) => x.id);
+    await db.tx(async (tx) => { for (const id of ids) await tx.run('UPDATE incomes SET titular = ? WHERE id = ?', t, id); });
+    res.json({ ok: true, atualizadas: ids.length });
+  });
+
   // ---- Visão anual por titular (Gustavo / Jessica) ----
   r.get('/anual', async (req, res) => {
     const h = hid(req), ano = String(req.query.ano || today().slice(0, 4));
@@ -177,7 +194,7 @@ export default function insightsRoutes(ctx) {
     const sem = await db.all(`SELECT id, name, number FROM bank_accounts WHERE household_id = ? AND titular IS NULL ORDER BY name`, h);
     res.json({ ano, totais: conv(totais), meses: meses.map((m) => ({ mes: m.mes, ...conv(m.por) })),
       modalidades: Object.fromEntries(chaves.map((k) => { const tot = [...mods[k].values()].reduce((s, x) => s + x, 0); return [k, [...mods[k]].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id, c]) => { const m = modOf(id); return { id, nome: m.nome, icone: m.icone, cor: m.cor, total: fromCents(c), pct: pct(c, tot) }; })]; })),
-      lancamentosSemTitular: pend, contasSemTitular: sem.map((a) => `${String(a.name || '').trim()} ${a.number || ''}`.trim()) });
+      semTitular: await receitasSemTitular(h), lancamentosSemTitular: pend, contasSemTitular: sem.map((a) => `${String(a.name || '').trim()} ${a.number || ''}`.trim()) });
   });
 
   // ---- Cartões de crédito ----
