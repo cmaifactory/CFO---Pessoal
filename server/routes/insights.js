@@ -5,6 +5,7 @@ import { bad, HttpError, str, fromCents, today, addMonths, isMonth, descKey, tit
 import { MODALIDADES, MOD_POR_ID, publicMods, classificarModalidade, carregarRegrasModalidade, aprenderModalidade } from '../modalidades.js';
 import { getTaxas, getNoticias, comparativo } from '../mercado.js';
 import { recorrencias } from './bank.js';
+import { titularPeloNome } from '../sync.js';
 
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
 const modOf = (m) => MOD_POR_ID[m] || MOD_POR_ID.outros;
@@ -201,6 +202,15 @@ export default function insightsRoutes(ctx) {
     // Regra: receita de cada um = o que entrou nas contas dele vindo de OUTRAS pessoas. O que veio do outro titular não conta.
     const nomesRows = await db.all('SELECT titular, nomes FROM titular_nomes WHERE household_id = ?', h);
     const nomes = Object.fromEntries(nomesRows.map((x) => [x.titular, x.nomes]));
+    const manuais = { ...nomes };
+    // Nomes automáticos: titular de cada banco informado pela Pluggy (identidade). Usa nome completo, 2 primeiras palavras e o nome sem o último sobrenome.
+    const holders = await db.all('SELECT DISTINCT holder_name FROM pluggy_items WHERE household_id = ? AND holder_name IS NOT NULL', h);
+    for (const x of holders) {
+      const t = titularPeloNome(x.holder_name); if (!t) continue;
+      const w = normKey(x.holder_name).trim().split(' ').filter((p) => !['DA', 'DE', 'DO', 'DAS', 'DOS'].includes(p));
+      const vars = [w.join(' '), w.slice(0, 2).join(' '), w.slice(0, -1).join(' ')].filter((s) => s.length >= 5);
+      nomes[t] = [nomes[t], ...vars].filter(Boolean).join(',');
+    }
     const aliases = (t) => String(nomes[t] || '').split(',').map((s) => normKey(s)).filter((s) => s.trim().length >= 5);
     const outro = { Gustavo: 'Jessica', Jessica: 'Gustavo' };
     const entreVoces = { Gustavo: { n: 0, total: 0 }, Jessica: { n: 0, total: 0 } }, proprias = { Gustavo: { n: 0, total: 0 }, Jessica: { n: 0, total: 0 } };
@@ -217,7 +227,7 @@ export default function insightsRoutes(ctx) {
     const sem = await db.all(`SELECT id, name, number FROM bank_accounts WHERE household_id = ? AND titular IS NULL ORDER BY name`, h);
     res.json({ ano, totais: conv(totais), meses: meses.map((m) => ({ mes: m.mes, ...conv(m.por) })),
       modalidades: Object.fromEntries(chaves.map((k) => { const tot = [...mods[k].values()].reduce((s, x) => s + x, 0); return [k, [...mods[k]].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id, c]) => { const m = modOf(id); return { id, nome: m.nome, icone: m.icone, cor: m.cor, total: fromCents(c), pct: pct(c, tot) }; })]; })),
-      nomes: { Gustavo: nomes.Gustavo || '', Jessica: nomes.Jessica || '' }, entreVoces: { Gustavo: { n: entreVoces.Gustavo.n, total: fromCents(entreVoces.Gustavo.total) }, Jessica: { n: entreVoces.Jessica.n, total: fromCents(entreVoces.Jessica.total) } },
+      nomes: { Gustavo: manuais.Gustavo || '', Jessica: manuais.Jessica || '' }, automatico: holders.map((x) => ({ nome: x.holder_name, titular: titularPeloNome(x.holder_name) })), entreVoces: { Gustavo: { n: entreVoces.Gustavo.n, total: fromCents(entreVoces.Gustavo.total) }, Jessica: { n: entreVoces.Jessica.n, total: fromCents(entreVoces.Jessica.total) } },
       proprias: { Gustavo: { n: proprias.Gustavo.n, total: fromCents(proprias.Gustavo.total) }, Jessica: { n: proprias.Jessica.n, total: fromCents(proprias.Jessica.total) } },
       semTitular: await receitasSemTitular(h), lancamentosSemTitular: pend, contasSemTitular: sem.map((a) => `${String(a.name || '').trim()} ${a.number || ''}`.trim()) });
   });

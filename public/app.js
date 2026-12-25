@@ -197,7 +197,11 @@ async function visao(v) {
 // ---------- Visão anual por titular (por enquanto, só receitas) ----------
 async function anual(v) {
   S.ano = S.ano || hoje().slice(0, 4);
-  const d = await api('GET', `/anual?ano=${S.ano}`);
+  let d = await api('GET', `/anual?ano=${S.ano}`);
+  if (d.contasSemTitular.length && !S.autoTit) { // descobre o titular sozinho, pela identidade do banco
+    S.autoTit = true;
+    try { await api('POST', '/bancos/titulares-auto'); d = await api('GET', `/anual?ano=${S.ano}`); } catch { /* segue com o que tem */ }
+  }
   const pessoas = ['Gustavo', 'Jessica', 'Compartilhada', 'Sem titular'].filter((k) => k === 'Gustavo' || k === 'Jessica' || d.totais[k].receitas);
   const cor = { Gustavo: '#2563eb', Jessica: '#db2777', Compartilhada: '#7c3aed', 'Sem titular': '#6b7280' };
   const total = pessoas.reduce((s, k) => s + d.totais[k].receitas, 0);
@@ -210,8 +214,8 @@ async function anual(v) {
     <div class="card tablewrap" style="margin-top:14px"><h3>Receitas mês a mês</h3><table><thead><tr><th>Mês</th>${pessoas.map((k) => `<th class="r" style="color:${cor[k]}">${esc(k)}</th>`).join('')}<th class="r">Casal</th></tr></thead><tbody>
       ${d.meses.map((m) => { const r = pessoas.reduce((s, k) => s + m[k].receitas, 0); return `<tr><td>${mlabel(m.mes)}</td>${pessoas.map((k) => `<td class="r num ${m[k].receitas ? 'ok' : 'muted'}">${m[k].receitas ? brl(m[k].receitas) : '—'}</td>`).join('')}<td class="r num ok"><b>${r ? brl(r) : '—'}</b></td></tr>`; }).join('')}
       <tr><td><b>Ano</b></td>${pessoas.map((k) => `<td class="r num ok"><b>${brl(d.totais[k].receitas)}</b></td>`).join('')}<td class="r num ok"><b>${brl(total)}</b></td></tr></tbody></table></div>
-    <div class="card" style="margin-top:14px"><h3>Regra: o que um recebe do outro não conta</h3>
-      <p class="small muted">A receita de cada um é só o que entrou nas contas dele vindo de <b>outras pessoas</b>. Informe como o nome de cada um aparece nas transferências (pode separar variações por vírgula) para o app descartar o que um recebeu do outro.</p>
+    <div class="card" style="margin-top:14px"><h3>Regra: o que um recebe do outro não conta <span class="badge ok">automático</span></h3>
+      <p class="small muted">A receita de cada um é só o que entrou nas contas dele vindo de <b>outras pessoas</b>. O app lê o titular de cada banco na Pluggy ${d.automatico.length ? `(${d.automatico.map((a) => `${esc(a.nome)} → ${esc(a.titular || '?')}`).join('; ')})` : '(ainda não identificou nenhum — sincronize os bancos)'} e descarta sozinho o que um recebeu do outro. Os campos abaixo são opcionais, só para acrescentar apelidos.</p>
       <form class="row" id="fnomes" style="gap:10px;flex-wrap:wrap;align-items:end"><label style="flex:1;min-width:220px">Nome do Gustavo no banco<input name="Gustavo" value="${esc(d.nomes.Gustavo)}" placeholder="Ex.: Luiz Gustavo da Cunha"></label>
         <label style="flex:1;min-width:220px">Nome da Jessica no banco<input name="Jessica" value="${esc(d.nomes.Jessica)}" placeholder="Ex.: Jessica Martins"></label><button class="btn primary">Salvar</button></form>
       <p class="small" style="margin:10px 0 0">Desconsiderado por vir do outro: <b>Gustavo</b> ${brl(d.entreVoces.Gustavo.total)} (${d.entreVoces.Gustavo.n} lanç.) · <b>Jessica</b> ${brl(d.entreVoces.Jessica.total)} (${d.entreVoces.Jessica.n} lanç.)<br>Desconsiderado por vir do próprio titular (entre as contas dele): <b>Gustavo</b> ${brl(d.proprias.Gustavo.total)} (${d.proprias.Gustavo.n} lanç.) · <b>Jessica</b> ${brl(d.proprias.Jessica.total)} (${d.proprias.Jessica.n} lanç.)</p></div>

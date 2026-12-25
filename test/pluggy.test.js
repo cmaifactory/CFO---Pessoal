@@ -462,3 +462,23 @@ test('Receitas por titular: o que um recebe do outro não conta', async () => {
     assert.equal(a.totais.Gustavo.receitas, 5000); assert.equal(a.proprias.Gustavo.total, 300);
   } finally { await X.close(); }
 });
+
+test('Titular automático pela identidade do banco e descarte entre o casal', async () => {
+  const X = await startApp(fake);
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Auto', email: 'auto@x.com', senha: SENHA });
+    const hid = (await X.db.get('SELECT id FROM households LIMIT 1')).id;
+    const cn = (await CX.post('/api/bancos/conexoes', { nome: 'Casal', clientId: 'cid-test', clientSecret: 'secret-test' })).body.id;
+    const mk = async (item, nome) => { fake.state.identity = { ...(fake.state.identity || {}), [item]: nome }; return X.db.insert('INSERT INTO pluggy_items (household_id, connection_id, item_id, connector_name) VALUES (?, ?, ?, ?)', hid, cn, item, 'MeuPluggy'); };
+    const i1 = await mk('it-g', 'Luiz Gustavo da Cunha Junior'), i2 = await mk('it-j', 'Jessica Martins Martildes');
+    for (const [it, k] of [[i1, 'g1'], [i2, 'j1']]) await X.db.run('INSERT INTO bank_accounts (household_id, item_row_id, pluggy_id, name, type, subtype) VALUES (?,?,?,?,?,?)', hid, it, k, 'C ' + k, 'BANK', 'CHECKING_ACCOUNT');
+    const r = await CX.post('/api/bancos/titulares-auto', {});
+    assert.equal(r.status, 200); assert.equal(r.body.contas, 2);
+    assert.deepEqual((await CX.get('/api/bancos')).body.contas.map((c) => c.titular).sort(), ['Gustavo', 'Jessica']);
+    await CX.post('/api/receitas', { descricao: 'Pix recebido Jessica Martins Martildes', valor: 900, data: '2027-07-01', titular: 'Gustavo' });
+    await CX.post('/api/receitas', { descricao: 'Pix recebido Cliente Z', valor: 2000, data: '2027-07-02', titular: 'Gustavo' });
+    const a = (await CX.get('/api/anual?ano=2027')).body;
+    assert.equal(a.totais.Gustavo.receitas, 2000); assert.equal(a.entreVoces.Gustavo.total, 900);
+  } finally { await X.close(); }
+});

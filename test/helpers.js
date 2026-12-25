@@ -34,6 +34,7 @@ export function startFakePluggy() {
       const m = url.pathname.match(/^\/items\/([^/]+)$/);
       if (m) return state.items[m[1]] ? send(200, state.items[m[1]]) : send(404, { message: 'Item not found' });
       if (url.pathname === '/consents') return send(200, { results: state.items[q.get('itemId')]?.consent ? [state.items[q.get('itemId')].consent] : [] });
+      if (url.pathname === '/identity') return state.identity?.[q.get('itemId')] ? send(200, { fullName: state.identity[q.get('itemId')] }) : send(404, { message: 'not found' });
       if (url.pathname === '/accounts') return send(200, { results: state.accounts[q.get('itemId')] || [] });
       if (url.pathname === '/transactions') return send(410, { message: 'This endpoint is deprecated. Use GET /v2/transactions with cursor pagination instead.' });
       const mv2 = url.pathname.match(/^\/v2\/transactions(?:\/(.+))?$/);

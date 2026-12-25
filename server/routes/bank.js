@@ -3,7 +3,7 @@ import { requireAuth, audit } from './auth.js';
 import { bad, HttpError, str, fromCents, descKey, today, addDays, normKey, titularOf } from '../util.js';
 import { encrypt } from '../crypto.js';
 import { createPluggyClient } from '../pluggy.js';
-import { learnRule, reprocessTx, unlinkTx, loadPeople, matchesPerson, mapCategory, PESSOA_CAT, loadRules, findRule } from '../sync.js';
+import { learnRule, reprocessTx, unlinkTx, loadPeople, matchesPerson, mapCategory, PESSOA_CAT, loadRules, findRule, lerIdentidades, aplicarTitularAuto } from '../sync.js';
 import { INTERNAL_MOVE } from '../modalidades.js';
 import { signJob } from '../jobtoken.js';
 
@@ -183,6 +183,17 @@ export default function bankRoutes(ctx) {
     for (const t of txs) await unlinkTx(db, hid(req), t);
     if (!(await db.run('DELETE FROM pluggy_items WHERE id = ? AND household_id = ?', idParam(req), hid(req))).changes) throw new HttpError(404, 'Item não encontrado');
     res.json({ ok: true });
+  });
+
+  // Descobre o titular de cada banco pela identidade da Pluggy (sem digitar nada) e aplica às contas sem titular.
+  r.post('/titulares-auto', async (req, res) => {
+    const items = await db.all('SELECT i.*, c.id cid FROM pluggy_items i JOIN pluggy_connections c ON c.id = i.connection_id WHERE i.household_id = ?', hid(req));
+    const out = [];
+    for (const it of items) {
+      try { const conn = await db.get('SELECT * FROM pluggy_connections WHERE id = ?', it.connection_id); out.push({ banco: it.label || it.connector_name, nome: await lerIdentidades(db, syncer.clientFor(conn), it) }); } catch (e) { out.push({ banco: it.label || it.connector_name, nome: null }); }
+    }
+    const contas = await aplicarTitularAuto(db, hid(req));
+    res.json({ ok: true, contas, bancos: out.map((o) => ({ banco: o.banco, identificado: !!o.nome })) });
   });
 
   // Sincronização: inline (dev/testes) ou em Background Function (Netlify, até 15 min). Os bancos rodam em paralelo.

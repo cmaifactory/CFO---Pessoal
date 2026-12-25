@@ -91,6 +91,7 @@ export function createPluggyClient({ baseUrl, clientId, clientSecret, fetchImpl 
     connectToken: () => post('/connect_token', {}).then((b) => b.accessToken),
     item: (id) => get(`/items/${encodeURIComponent(id)}`),
     consents: (itemId) => get('/consents', { itemId }).catch(() => ({ results: [] })),
+    identity: (itemId) => get('/identity', { itemId }).then((b) => b.fullName || b.results?.[0]?.fullName || null).catch(() => null),
     accounts: (itemId) => get('/accounts', { itemId }).then((b) => b.results || []),
     transactions: (accountId, from, to) => transactionsV2(accountId, from, to),
     bills: (accountId) => getAll('/bills', { accountId }),

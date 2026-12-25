@@ -1,7 +1,7 @@
 // Importação de transações do Open Finance (via Pluggy), categorização, conciliação e contas a pagar.
 import { decrypt } from './crypto.js';
 import { createPluggyClient } from './pluggy.js';
-import { today, addDays, daysBetween, descKey, overlap, toCents, normKey } from './util.js';
+import { today, addDays, daysBetween, descKey, overlap, toCents, normKey, TITULARES } from './util.js';
 import { INTERNAL_MOVE } from './modalidades.js';
 
 const PAGTO_FATURA = /(pag(amento|to)?\.?\s*(de\s*)?fatura|fatura\s*(do\s*)?cart|pgto\s*cart|pagto\s*cart|pagamento\s*cart)/i;
@@ -201,6 +201,21 @@ async function upsertBillExpense(db, hid, acct, bill, now) {
 
 const chunk = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
 
+
+// Descobre o titular de cada banco pela identidade informada na Pluggy (nome do titular) e aplica às contas sem titular.
+export const titularPeloNome = (nome) => { const n = normKey(nome); return TITULARES.find((t) => t !== 'Compartilhada' && n.includes(` ${t.toUpperCase()} `)) || null; };
+export async function aplicarTitularAuto(db, hid) {
+  const items = await db.all('SELECT id, holder_name FROM pluggy_items WHERE household_id = ? AND holder_name IS NOT NULL', hid);
+  let contas = 0;
+  for (const it of items) { const t = titularPeloNome(it.holder_name); if (t) contas += (await db.run('UPDATE bank_accounts SET titular = ? WHERE item_row_id = ? AND household_id = ? AND titular IS NULL', t, it.id, hid)).changes; }
+  return contas;
+}
+export async function lerIdentidades(db, api, item) {
+  const nome = await api.identity(item.item_id);
+  if (nome) await db.run('UPDATE pluggy_items SET holder_name = ? WHERE id = ?', String(nome).slice(0, 120), item.id);
+  return nome;
+}
+
 export class Syncer {
   constructor({ db, config, fetchImpl = fetch, now = () => new Date() }) {
     this.db = db; this.config = config; this.fetchImpl = fetchImpl; this.now = now;
@@ -271,6 +286,7 @@ export class Syncer {
         acctRows.push({ a, acct: await db.get('SELECT * FROM bank_accounts WHERE household_id = ? AND pluggy_id = ?', hid, a.id) });
         stats.contas++;
       }
+      try { await lerIdentidades(db, api, item); await aplicarTitularAuto(db, hid); } catch { /* identidade é opcional */ }
 
       // Contas em paralelo: busca na Pluggy (transações e faturas) simultaneamente.
       const fetched = await Promise.all(acctRows.map(async ({ a, acct }) => {
