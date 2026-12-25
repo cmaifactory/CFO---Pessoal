@@ -457,5 +457,8 @@ test('Receitas por titular: o que um recebe do outro não conta', async () => {
     assert.equal(a.totais.Gustavo.receitas, 5000); assert.equal(a.entreVoces.Gustavo.total, 1000); assert.equal(a.entreVoces.Gustavo.n, 1);
     assert.equal(a.totais.Jessica.receitas, 3000); assert.equal(a.entreVoces.Jessica.total, 700);
     assert.equal(a.nomes.Jessica, 'Maria Jessica Souza');
+    await CX.post('/api/receitas', { descricao: 'Pix recebido Luiz Gustavo da Cunha Junior', valor: 300, data: '2027-06-09', titular: 'Gustavo' }); // dele mesmo (outra conta)
+    a = (await CX.get('/api/anual?ano=2027')).body;
+    assert.equal(a.totais.Gustavo.receitas, 5000); assert.equal(a.proprias.Gustavo.total, 300);
   } finally { await X.close(); }
 });

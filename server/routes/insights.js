@@ -203,10 +203,14 @@ export default function insightsRoutes(ctx) {
     const nomes = Object.fromEntries(nomesRows.map((x) => [x.titular, x.nomes]));
     const aliases = (t) => String(nomes[t] || '').split(',').map((s) => normKey(s)).filter((s) => s.trim().length >= 5);
     const outro = { Gustavo: 'Jessica', Jessica: 'Gustavo' };
-    const entreVoces = { Gustavo: { n: 0, total: 0 }, Jessica: { n: 0, total: 0 } };
+    const entreVoces = { Gustavo: { n: 0, total: 0 }, Jessica: { n: 0, total: 0 } }, proprias = { Gustavo: { n: 0, total: 0 }, Jessica: { n: 0, total: 0 } };
     for (const i of rec) {
       const k = chave(i.titular);
-      if (outro[k]) { const d = normKey(i.descricao); if (aliases(outro[k]).some((a) => d.includes(a))) { entreVoces[k].n++; entreVoces[k].total += Number(i.valor_cents); continue; } }
+      if (outro[k]) {
+        const d = normKey(i.descricao);
+        if (aliases(outro[k]).some((a) => d.includes(a))) { entreVoces[k].n++; entreVoces[k].total += Number(i.valor_cents); continue; }
+        if (aliases(k).some((a) => d.includes(a))) { proprias[k].n++; proprias[k].total += Number(i.valor_cents); continue; } // transferência entre as próprias contas
+      }
       const m = meses[Number(i.competencia.slice(5)) - 1]; m.por[k].receitas += Number(i.valor_cents); totais[k].receitas += Number(i.valor_cents); if (k === 'Sem titular') pend.receitas++;
     }
     const conv = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { receitas: fromCents(v.receitas), despesas: fromCents(v.despesas), saldo: fromCents(v.receitas - v.despesas) }]));
@@ -214,6 +218,7 @@ export default function insightsRoutes(ctx) {
     res.json({ ano, totais: conv(totais), meses: meses.map((m) => ({ mes: m.mes, ...conv(m.por) })),
       modalidades: Object.fromEntries(chaves.map((k) => { const tot = [...mods[k].values()].reduce((s, x) => s + x, 0); return [k, [...mods[k]].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id, c]) => { const m = modOf(id); return { id, nome: m.nome, icone: m.icone, cor: m.cor, total: fromCents(c), pct: pct(c, tot) }; })]; })),
       nomes: { Gustavo: nomes.Gustavo || '', Jessica: nomes.Jessica || '' }, entreVoces: { Gustavo: { n: entreVoces.Gustavo.n, total: fromCents(entreVoces.Gustavo.total) }, Jessica: { n: entreVoces.Jessica.n, total: fromCents(entreVoces.Jessica.total) } },
+      proprias: { Gustavo: { n: proprias.Gustavo.n, total: fromCents(proprias.Gustavo.total) }, Jessica: { n: proprias.Jessica.n, total: fromCents(proprias.Jessica.total) } },
       semTitular: await receitasSemTitular(h), lancamentosSemTitular: pend, contasSemTitular: sem.map((a) => `${String(a.name || '').trim()} ${a.number || ''}`.trim()) });
   });
 
