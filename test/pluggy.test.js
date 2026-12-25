@@ -486,3 +486,20 @@ test('Titular automático pela identidade do banco e descarte entre o casal', as
     assert.equal(b.totais.Gustavo.receitas, 6000); assert.equal(b.totais.Jessica.receitas, 6000); assert.equal(b.entreVoces.Gustavo.total, 900); assert.equal(b.proprias.Jessica.total, 0);
   } finally { await X.close(); }
 });
+
+test('Classificar "Outros": agrupa por descrição e classifica em massa', async () => {
+  const X = await startApp(fake);
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Oto', email: 'oto@x.com', senha: SENHA });
+    for (const d of ['2027-01-03', '2027-02-03']) await CX.post('/api/despesas', { descricao: 'Zeca Marcenaria', valor: 200, vencimento: d, pago: true });
+    await CX.post('/api/despesas', { descricao: 'iFood pedido', valor: 50, vencimento: '2027-01-04', pago: true });
+    let o = (await CX.get('/api/modalidades/outros?tipo=despesa')).body;
+    const g = o.grupos.find((x) => x.descricao === 'Zeca Marcenaria');
+    assert.equal(g.n, 2); assert.equal(g.total, 400); assert.ok(!o.grupos.some((x) => /ifood/i.test(x.descricao)));
+    const r = await CX.post('/api/modalidades/definir', { id: g.id, tipo: 'despesa', modalidade: 'moradia' });
+    assert.equal(r.body.atualizados, 2);
+    o = (await CX.get('/api/modalidades/outros?tipo=despesa')).body;
+    assert.ok(!o.grupos.some((x) => x.descricao === 'Zeca Marcenaria'));
+  } finally { await X.close(); }
+});

@@ -124,7 +124,7 @@ const pickMod = (tipo, id) => formModal({ title: 'Modalidade deste lançamento',
   onSave: async (d) => { const r = await api('POST', '/modalidades/definir', { id, tipo, modalidade: d.modalidade }); toast(`${r.atualizados} lançamento(s) atualizado(s)`); loadView(); } });
 
 // ---------- shell ----------
-const NAV = [['visao', 'Visão geral', '▦'], ['pagar', 'Contas a pagar', '🧾'], ['anual', 'Receitas do ano', '📅'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['cartoes', 'Cartões', '💳'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
+const NAV = [['visao', 'Visão geral', '▦'], ['pagar', 'Contas a pagar', '🧾'], ['anual', 'Receitas do ano', '📅'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['cartoes', 'Cartões', '💳'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['outros', 'Classificar “Outros”', '🏷️'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
 
 function render() {
   const app = $('#app');
@@ -139,7 +139,7 @@ function render() {
 const loadView = guard(async () => {
   const v = $('#view');
   v.innerHTML = '<p class="muted">Carregando…</p>';
-  await ({ visao, anual, pagar, despesas, receitas, dividas, bancos, cartoes, investimentos, insights, consultor, conta }[S.view])(v);
+  await ({ visao, anual, pagar, despesas, receitas, dividas, bancos, cartoes, investimentos, insights, outros, consultor, conta }[S.view])(v);
 });
 
 function monthBar(title, extra = '') {
@@ -372,6 +372,21 @@ function renderNoticias() {
 }
 
 // ---------- Insights ----------
+async function outros(v) {
+  await loadMods();
+  S.outTipo = S.outTipo || 'despesa'; if (S.outAno === undefined) S.outAno = '';
+  const d = await api('GET', `/modalidades/outros?tipo=${S.outTipo}&ano=${S.outAno}`);
+  const opts = S.mods.filter((m) => m.tipo === S.outTipo && m.id !== (S.outTipo === 'receita' ? 'outras_receitas' : 'outros'));
+  const anos = [''].concat(Array.from({ length: 4 }, (_, i) => String(new Date().getFullYear() - i)));
+  v.innerHTML = `<div class="top"><h1>Classificar “Outros”</h1><div class="row"><select id="outTipo" aria-label="Tipo"><option value="despesa" ${S.outTipo === 'despesa' ? 'selected' : ''}>Despesas</option><option value="receita" ${S.outTipo === 'receita' ? 'selected' : ''}>Receitas</option></select>
+    <select id="outAno" aria-label="Ano">${anos.map((a) => `<option value="${a}" ${S.outAno === a ? 'selected' : ''}>${a || 'Todos os anos'}</option>`).join('')}</select></div></div>
+    <p class="muted small">${d.totalLancamentos} lançamento(s) em “${S.outTipo === 'receita' ? 'Outras receitas' : 'Outros'}”, somando <b>${brl(d.totalValor)}</b>, agrupados pela descrição. Escolha a modalidade: vale para todos com a mesma descrição (de qualquer data) e o app aprende para os próximos.</p>
+    ${d.grupos.length ? `<div class="card tablewrap"><table><thead><tr><th>Descrição</th><th class="r">Qtd.</th><th class="r">Total</th><th>Último</th><th>Modalidade</th></tr></thead><tbody>
+      ${d.grupos.map((g) => `<tr><td>${esc(g.descricao)}</td><td class="r num">${g.n}</td><td class="r num">${brl(g.total)}</td><td class="num small muted">${fdate(g.ultima)}</td>
+        <td><select data-out="${g.id}" aria-label="Modalidade"><option value="">— escolher —</option>${opts.map((m) => `<option value="${m.id}">${m.icone} ${esc(m.nome)}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
+      ${d.restantes ? `<p class="small muted">Mostrando os 150 maiores grupos; faltam ${d.restantes}. Classifique estes e a lista renova.</p>` : ''}</div>` : '<div class="card"><p class="muted">Nada em “Outros”. Tudo classificado. 🎉</p></div>'}`;
+}
+
 async function insights(v) {
   await loadMods();
   const [i, md] = await Promise.all([api('GET', `/insights?mes=${S.mes}`), api('GET', `/modalidades/resumo?mes=${S.mes}`)]);
@@ -632,6 +647,10 @@ document.addEventListener('submit', guard(async (e) => {
   await api('PUT', '/anual/nomes', { Gustavo: f.Gustavo.value, Jessica: f.Jessica.value }); toast('Nomes salvos'); loadView();
 }));
 document.addEventListener('change', guard(async (e) => {
+  const ot = e.target.closest('#outTipo, #outAno');
+  if (ot) { if (ot.id === 'outTipo') S.outTipo = ot.value; else S.outAno = ot.value; loadView(); return; }
+  const oo = e.target.closest('select[data-out]');
+  if (oo) { if (!oo.value) return; const r = await api('POST', '/modalidades/definir', { id: Number(oo.dataset.out), tipo: S.outTipo, modalidade: oo.value }); toast(`${r.atualizados} lançamento(s) classificado(s)`); loadView(); return; }
   const rt = e.target.closest('select[data-rec-titular]');
   if (rt) { if (!rt.value) return; const r = await api('POST', '/anual/receitas-titular', { chave: rt.dataset.recTitular, titular: rt.value }); toast(`${r.atualizadas} receita(s) atribuída(s) a ${rt.value}`); loadView(); return; }
   const titI = e.target.closest('select[data-titular-item]');

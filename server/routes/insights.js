@@ -113,6 +113,26 @@ export default function insightsRoutes(ctx) {
     const i = await db.all(`SELECT id, descricao, modalidade FROM incomes WHERE household_id = ? AND substr(data,1,7) = ?`, hid(req), mes);
     res.json({ despesas: Object.fromEntries(d.map((x) => [x.id, modalidadeDe(x, 'despesa', rules)])), receitas: Object.fromEntries(i.map((x) => [x.id, modalidadeDe(x, 'receita', rules)])) });
   });
+  // Tudo que está como "Outros" (ou "Outras receitas"), agrupado por descrição, para classificar em massa.
+  r.get('/modalidades/outros', async (req, res) => {
+    const tipo = req.query.tipo === 'receita' ? 'receita' : 'despesa';
+    const alvo = tipo === 'receita' ? 'outras_receitas' : 'outros';
+    const ano = /^\d{4}$/.test(req.query.ano || '') ? req.query.ano : null;
+    const rules = await carregarRegrasModalidade(db, hid(req));
+    const rows = tipo === 'receita'
+      ? await db.all('SELECT id, descricao, valor_cents, data, modalidade, NULL categoria FROM incomes WHERE household_id = ?', hid(req))
+      : await db.all('SELECT id, descricao, valor_cents, vencimento data, modalidade, categoria FROM expenses WHERE household_id = ?', hid(req));
+    const g = new Map();
+    for (const x of rows) {
+      if (ano && !String(x.data).startsWith(ano)) continue;
+      if (modalidadeDe(x, tipo, rules) !== alvo) continue;
+      const k = descKey(x.descricao);
+      const y = g.get(k) || { id: x.id, descricao: x.descricao, n: 0, total: 0, ultima: x.data };
+      y.n++; y.total += Number(x.valor_cents); if (x.data > y.ultima) y.ultima = x.data; g.set(k, y);
+    }
+    const grupos = [...g.values()].sort((a, b) => b.total - a.total);
+    res.json({ tipo, totalLancamentos: grupos.reduce((s, y) => s + y.n, 0), totalValor: fromCents(grupos.reduce((s, y) => s + y.total, 0)), grupos: grupos.slice(0, 150).map((y) => ({ ...y, total: fromCents(y.total) })), restantes: Math.max(0, grupos.length - 150) });
+  });
   // Corrige a modalidade de um lançamento e aprende para os próximos com a mesma descrição.
   r.post('/modalidades/definir', async (req, res) => {
     const modalidade = str(req.body.modalidade, { required: true, name: 'modalidade', max: 30 });
