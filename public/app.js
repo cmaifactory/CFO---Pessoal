@@ -124,7 +124,7 @@ const pickMod = (tipo, id) => formModal({ title: 'Modalidade deste lançamento',
   onSave: async (d) => { const r = await api('POST', '/modalidades/definir', { id, tipo, modalidade: d.modalidade }); toast(`${r.atualizados} lançamento(s) atualizado(s)`); loadView(); } });
 
 // ---------- shell ----------
-const NAV = [['visao', 'Visão geral', '▦'], ['pagar', 'Contas a pagar', '🧾'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['cartoes', 'Cartões', '💳'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
+const NAV = [['visao', 'Visão geral', '▦'], ['pagar', 'Contas a pagar', '🧾'], ['anual', 'Visão anual', '📅'], ['despesas', 'Despesas', '↓'], ['receitas', 'Receitas', '↑'], ['dividas', 'Dívidas', '⚖'], ['bancos', 'Bancos', '🏦'], ['cartoes', 'Cartões', '💳'], ['investimentos', 'Investimentos', '📈'], ['insights', 'Insights', '💡'], ['consultor', 'Consultor IA', '✦'], ['conta', 'Conta', '⚙']];
 
 function render() {
   const app = $('#app');
@@ -139,7 +139,7 @@ function render() {
 const loadView = guard(async () => {
   const v = $('#view');
   v.innerHTML = '<p class="muted">Carregando…</p>';
-  await ({ visao, pagar, despesas, receitas, dividas, bancos, cartoes, investimentos, insights, consultor, conta }[S.view])(v);
+  await ({ visao, anual, pagar, despesas, receitas, dividas, bancos, cartoes, investimentos, insights, consultor, conta }[S.view])(v);
 });
 
 function monthBar(title, extra = '') {
@@ -192,6 +192,31 @@ async function visao(v) {
       <div class="card"><h3 class="${r.vencidas.length ? 'bad' : ''}">Contas vencidas (${r.vencidas.length})</h3>${lista(r.vencidas, 'Nenhuma conta vencida 🎉')}</div>
       <div class="card"><h3>Próximas a vencer (15 dias)</h3>${lista(r.proximas, 'Nada vencendo nos próximos dias')}</div>
     </div>`;
+}
+
+// ---------- Visão anual por titular ----------
+async function anual(v) {
+  await loadMods();
+  S.ano = S.ano || hoje().slice(0, 4);
+  const d = await api('GET', `/anual?ano=${S.ano}`);
+  const pessoas = ['Gustavo', 'Jessica', 'Compartilhada', 'Sem titular'].filter((k) => k !== 'Compartilhada' && k !== 'Sem titular' || d.totais[k].receitas || d.totais[k].despesas);
+  const cor = { Gustavo: '#2563eb', Jessica: '#db2777', Compartilhada: '#7c3aed', 'Sem titular': '#6b7280' };
+  const tot = pessoas.reduce((s, k) => ({ r: s.r + d.totais[k].receitas, d: s.d + d.totais[k].despesas }), { r: 0, d: 0 });
+  const pend = d.lancamentosSemTitular.despesas + d.lancamentosSemTitular.receitas;
+  v.innerHTML = `<div class="top"><h1>Visão anual <span class="small muted">${S.ano}</span></h1><div class="row"><button class="btn sm" data-act="ano" data-n="-1" aria-label="Ano anterior">‹</button><b>${S.ano}</b><button class="btn sm" data-act="ano" data-n="1" aria-label="Próximo ano">›</button></div></div>
+    ${pend || d.contasSemTitular.length ? `<div class="ins dica"><i aria-hidden="true">⚠️</i><div><b>${d.contasSemTitular.length ? `${d.contasSemTitular.length} conta(s) do banco sem titular` : ''}${d.contasSemTitular.length && pend ? ' · ' : ''}${pend ? `${d.lancamentosSemTitular.despesas} despesa(s) e ${d.lancamentosSemTitular.receitas} receita(s) sem titular` : ''}</b>
+      <div class="small muted">Defina o titular de cada conta em <b>Bancos → Contas e saldos</b>, e dos lançamentos manuais ao editá-los. Eles aparecem como "Sem titular" até lá.</div></div></div>` : ''}
+    <div class="grid g4" style="margin-top:10px">${pessoas.map((k) => `<div class="card kpi" style="border-top:4px solid ${cor[k]}"><div class="label">${esc(k)}</div>
+      <div class="small muted">Receitas</div><div class="num ok" style="font-weight:700">${brl(d.totais[k].receitas)}</div>
+      <div class="small muted">Despesas</div><div class="num" style="font-weight:700">${brl(d.totais[k].despesas)}</div>
+      <div class="small muted">Saldo do ano</div><div class="num ${d.totais[k].saldo < 0 ? 'bad' : 'ok'}" style="font-weight:700">${brl(d.totais[k].saldo)}</div></div>`).join('')}
+      <div class="card kpi" style="border-top:4px solid var(--ink)"><div class="label">Casal (total)</div><div class="small muted">Receitas</div><div class="num ok" style="font-weight:700">${brl(tot.r)}</div><div class="small muted">Despesas</div><div class="num" style="font-weight:700">${brl(tot.d)}</div><div class="small muted">Saldo do ano</div><div class="num ${tot.r - tot.d < 0 ? 'bad' : 'ok'}" style="font-weight:700">${brl(tot.r - tot.d)}</div></div></div>
+    <div class="card tablewrap" style="margin-top:14px"><h3>Mês a mês</h3><table style="font-size:.8rem"><thead><tr><th rowspan="2">Mês</th>${pessoas.map((k) => `<th colspan="2" class="r" style="color:${cor[k]}">${esc(k)}</th>`).join('')}<th colspan="2" class="r">Casal</th></tr>
+      <tr>${[...pessoas, 'Casal'].map(() => '<th class="r small">Receitas</th><th class="r small">Despesas</th>').join('')}</tr></thead><tbody>
+      ${d.meses.map((m) => { const r = pessoas.reduce((s, k) => s + m[k].receitas, 0), dd = pessoas.reduce((s, k) => s + m[k].despesas, 0); return `<tr><td>${mshort(m.mes)}</td>${pessoas.map((k) => `<td class="r num ok">${m[k].receitas ? brl(m[k].receitas) : '—'}</td><td class="r num">${m[k].despesas ? brl(m[k].despesas) : '—'}</td>`).join('')}<td class="r num ok"><b>${r ? brl(r) : '—'}</b></td><td class="r num"><b>${dd ? brl(dd) : '—'}</b></td></tr>`; }).join('')}
+      <tr><td><b>Ano</b></td>${pessoas.map((k) => `<td class="r num ok"><b>${brl(d.totais[k].receitas)}</b></td><td class="r num"><b>${brl(d.totais[k].despesas)}</b></td>`).join('')}<td class="r num ok"><b>${brl(tot.r)}</b></td><td class="r num"><b>${brl(tot.d)}</b></td></tr></tbody></table></div>
+    <div class="grid g2" style="margin-top:14px">${pessoas.filter((k) => d.modalidades[k].length).map((k) => `<div class="card"><h3 style="color:${cor[k]}">Onde ${esc(k)} mais gastou em ${S.ano}</h3>${d.modalidades[k].map((m) => `<div class="mrow"><span class="mico" style="--c:${esc(m.cor)}" aria-hidden="true">${m.icone}</span><div class="mbody"><div class="row sp"><b>${esc(m.nome)}</b><span class="num">${brl(m.total)}</span></div><div class="bar"><span style="width:${m.pct}%;background:${esc(m.cor)}"></span></div><div class="small muted">${m.pct}%</div></div></div>`).join('')}</div>`).join('')}</div>
+    <p class="muted small" style="margin-top:14px">Transferências entre as contas do casal não entram (são movimentação interna). Faturas de cartão contam para o titular do cartão; despesas e receitas lançadas à mão contam para o titular escolhido no lançamento.</p>`;
 }
 
 // ---------- Importar boletos (DDA) ----------
@@ -358,11 +383,13 @@ async function insights(v) {
     </div>`;
 }
 
+const TITULAR_OPTS = ['', 'Gustavo', 'Jessica', 'Compartilhada'];
+const TITULAR_LABELS = { '': '— pela conta do banco —' };
 // ---------- Despesas ----------
 const expFields = () => [
   { name: 'descricao', label: 'Descrição', required: true }, { name: 'valor', label: 'Valor (R$)', type: 'number', step: '0.01', min: 0, required: true },
   { name: 'vencimento', label: 'Vencimento', type: 'date', required: true }, { name: 'categoria', label: 'Categoria', type: 'select', options: S.cats },
-  { name: 'pago', label: 'Já está paga', type: 'checkbox' }, { name: 'pagoEm', label: 'Data do pagamento (se paga)', type: 'date' }, { name: 'nota', label: 'Nota', type: 'textarea' },
+  { name: 'titular', label: 'De quem é? (vazio = pela conta do banco)', type: 'select', options: TITULAR_OPTS, labels: TITULAR_LABELS }, { name: 'pago', label: 'Já está paga', type: 'checkbox' }, { name: 'pagoEm', label: 'Data do pagamento (se paga)', type: 'date' }, { name: 'nota', label: 'Nota', type: 'textarea' },
 ];
 async function despesas(v) {
   S.cats = S.cats.length ? S.cats : await api('GET', '/categorias');
@@ -404,7 +431,7 @@ async function receitas(v) {
       <td class="act"><button class="btn sm" data-act="edit-rec" data-id="${e.id}">Editar</button> <button class="btn sm danger" data-act="del-rec" data-id="${e.id}" aria-label="Excluir">✕</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nenhuma receita neste mês.</div>'}</div>`;
   S._list = Object.fromEntries(list.map((e) => [e.id, e]));
 }
-const recFields = [{ name: 'descricao', label: 'Descrição', required: true }, { name: 'valor', label: 'Valor (R$)', type: 'number', step: '0.01', min: 0, required: true }, { name: 'data', label: 'Data', type: 'date', required: true }, { name: 'nota', label: 'Nota', type: 'textarea' }];
+const recFields = [{ name: 'descricao', label: 'Descrição', required: true }, { name: 'valor', label: 'Valor (R$)', type: 'number', step: '0.01', min: 0, required: true }, { name: 'data', label: 'Data', type: 'date', required: true }, { name: 'titular', label: 'De quem é? (vazio = pela conta do banco)', type: 'select', options: TITULAR_OPTS, labels: TITULAR_LABELS }, { name: 'nota', label: 'Nota', type: 'textarea' }];
 
 // ---------- Dívidas ----------
 const debtFields = [{ name: 'credor', label: 'Credor', required: true }, { name: 'origem', label: 'Origem (contrato/produto)' },
@@ -459,7 +486,7 @@ async function bancos(v) {
       ${c.itens.length ? `<table><tbody>${c.itens.map((i) => `<tr><td>${esc(i.nome || i.banco || 'Item')}<div class="small muted">${esc(i.banco || '')} · ${esc(i.itemId.slice(0, 8))}…</div>${i.erro ? `<div class="small" style="color:#b42318;margin-top:4px">${esc(i.erro)}</div>` : ''}</td>
         <td><span class="badge ${i.erro ? 'bad' : 'ok'}">${esc(i.erro ? 'erro' : i.status || '—')}</span></td><td class="small muted">${i.ultimaSync ? `sync ${new Date(i.ultimaSync).toLocaleString('pt-BR')}` : 'nunca sincronizado'}</td>
         <td class="act"><button class="btn sm danger" data-act="del-item" data-id="${i.id}" aria-label="Remover banco">✕</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted small">Nenhum banco adicionado ainda.</p>'}</div>`).join('')}
-    ${b.contas.length ? `<div class="card tablewrap" style="margin-top:14px"><h3>Contas e saldos</h3><table><thead><tr><th>Banco</th><th>Conta</th><th>Tipo</th><th class="r">Saldo</th></tr></thead><tbody>${b.contas.map((a) => `<tr><td>${esc(a.banco || '')} <span class="muted small">${esc(a.item || '')}…</span></td><td>${esc(a.nome)}${a.final ? ` <span class="muted small">••${esc(a.final)}</span>` : ''}</td><td>${a.tipo === 'CREDIT' ? 'Cartão' : 'Conta'}${a.subtipo ? ` <span class="muted small">${esc(a.subtipo)}</span>` : ''}</td><td class="r num">${brl(a.saldo)}</td></tr>`).join('')}</tbody></table>
+    ${b.contas.length ? `<div class="card tablewrap" style="margin-top:14px"><h3>Contas e saldos</h3><table><thead><tr><th>Banco</th><th>Conta</th><th>Tipo</th><th>Titular</th><th class="r">Saldo</th></tr></thead><tbody>${b.contas.map((a) => `<tr><td>${esc(a.banco || '')} <span class="muted small">${esc(a.item || '')}…</span></td><td>${esc(a.nome)}${a.final ? ` <span class="muted small">••${esc(a.final)}</span>` : ''}</td><td>${a.tipo === 'CREDIT' ? 'Cartão' : 'Conta'}${a.subtipo ? ` <span class="muted small">${esc(a.subtipo)}</span>` : ''}</td><td><select data-titular="${a.id}" aria-label="Titular da conta">${TITULAR_OPTS.map((t) => `<option value="${t}" ${a.titular === t || (!a.titular && !t) ? 'selected' : ''}>${t || '— definir —'}</option>`).join('')}</select></td><td class="r num">${brl(a.saldo)}</td></tr>`).join('')}</tbody></table>
       ${b.produtos.length ? `<h3 style="margin-top:14px">Investimentos e empréstimos</h3><table><tbody>${b.produtos.map((p) => `<tr><td>${esc(p.nome)}</td><td>${esc(p.tipo)}</td><td class="r num">${brl(p.saldo)}</td></tr>`).join('')}</tbody></table>` : ''}</div>` : ''}
     <div class="card tablewrap" style="margin-top:14px"><div class="row sp"><h3>Transações do banco</h3><span class="row">
       <button class="btn sm" data-act="txf" data-v="revisar" aria-pressed="${S.txFiltro === 'revisar'}">Para revisar (${b.revisar})</button><button class="btn sm" data-act="txf" data-v="todas" aria-pressed="${S.txFiltro !== 'revisar'}">Últimas 100</button></span></div>
@@ -537,6 +564,7 @@ function renderAuth(app) {
 const A = {
   mod: (el) => pickMod(el.dataset.tipo, Number(el.dataset.id)),
   reclassificar: async () => { const r = await api('POST', '/bancos/reclassificar', {}); toast(`${r.reclassificadas} movimentação(ões) entre cofrinhos/aplicações deixaram de contar como receita/despesa.`); loadView(); },
+  ano: (el) => { S.ano = String(Number(S.ano) + Number(el.dataset.n)); loadView(); },
   'boletos-import': () => boletosModal(),
   'inv-add': () => invForm('', '', 100),
   'inv-edit': (el) => invForm(el.dataset.conta, el.dataset.saldo, el.dataset.pct),
@@ -592,6 +620,8 @@ document.addEventListener('click', (e) => {
 });
 // Mudança de classe/categoria de uma transação bancária: reclassifica e aprende.
 document.addEventListener('change', guard(async (e) => {
+  const tit = e.target.closest('select[data-titular]');
+  if (tit) { await api('PUT', `/bancos/contas/${tit.dataset.titular}/titular`, { titular: tit.value }); toast('Titular da conta salvo'); return; }
   const sel = e.target.closest('tr[data-tx] select[data-f]');
   if (!sel) return;
   await api('PUT', `/bancos/transacoes/${sel.closest('tr').dataset.tx}`, { [sel.dataset.f]: sel.value });

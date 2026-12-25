@@ -10,6 +10,8 @@ export const isDate = (s) => {
   const d = new Date(s + 'T00:00:00Z');
   return !isNaN(d) && d.toISOString().slice(0, 10) === s;
 };
+export const TITULARES = ['Gustavo', 'Jessica', 'Compartilhada'];
+export const titularOf = (v) => { const t = String(v ?? '').trim(); if (!t) return null; if (!TITULARES.includes(t)) throw bad('titular inválido'); return t; };
 export const isMonth = (s) => typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
 
 export function addDays(date, n) {

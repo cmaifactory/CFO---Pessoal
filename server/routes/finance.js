@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { requireAuth, audit } from './auth.js';
-import { bad, HttpError, str, money, date, fromCents, today, addDays, addMonths, isMonth, isDate } from '../util.js';
+import { bad, HttpError, str, money, date, fromCents, today, addDays, addMonths, isMonth, isDate, titularOf } from '../util.js';
 import { planoDividas } from '../debtplan.js';
 import { importDespesas } from '../migrate.js';
 
@@ -9,9 +9,9 @@ export const CATEGORIAS = ['Custo Fixo', 'Custo Variável', 'Custo Diário', 'Pr
 const expOut = (e) => ({
   id: e.id, descricao: e.descricao, valor: fromCents(e.valor_cents), vencimento: e.vencimento, competencia: e.competencia, categoria: e.categoria,
   status: e.status, statusExibido: e.status === 'Em aberto' && e.vencimento < today() ? 'Vencido' : e.status, pagoEm: e.pago_em, nota: e.nota,
-  origem: e.origem, conciliada: !!e.bank_tx_id,
+  origem: e.origem, conciliada: !!e.bank_tx_id, titular: e.titular,
 });
-const incOut = (i) => ({ id: i.id, descricao: i.descricao, valor: fromCents(i.valor_cents), data: i.data, nota: i.nota, origem: i.origem, conciliada: !!i.bank_tx_id });
+const incOut = (i) => ({ id: i.id, descricao: i.descricao, valor: fromCents(i.valor_cents), data: i.data, nota: i.nota, origem: i.origem, conciliada: !!i.bank_tx_id, titular: i.titular });
 const debtOut = (d) => ({ id: d.id, credor: d.credor, origem: d.origem, face: fromCents(d.face_cents), negociacao: fromCents(d.negociacao_cents), vencimento: d.vencimento, nota: d.nota, quitada: !!d.quitada, quitadaEm: d.quitada_em });
 
 export async function resumoMes(db, hid, mes) {
@@ -68,7 +68,7 @@ export default function financeRoutes(ctx) {
       descricao: str(b.descricao, { required: true, name: 'descrição', max: 160 }), valor_cents: money(b.valor), vencimento,
       competencia: b.competencia ? (isMonth(b.competencia) ? b.competencia : (() => { throw bad('competência inválida'); })()) : vencimento.slice(0, 7),
       categoria: str(b.categoria, { max: 40 }) || 'Custo Variável', status: pago ? 'Pago' : 'Em aberto',
-      pago_em: pago ? date(b.pagoEm, { name: 'data de pagamento', required: false }) || today() : null, nota: str(b.nota, { max: 500 }),
+      pago_em: pago ? date(b.pagoEm, { name: 'data de pagamento', required: false }) || today() : null, nota: str(b.nota, { max: 500 }), titular: titularOf(b.titular),
     };
   };
   r.get('/despesas', async (req, res) => {
@@ -84,8 +84,8 @@ export default function financeRoutes(ctx) {
   });
   r.post('/despesas', async (req, res) => {
     const e = expBody(req.body);
-    const id = await db.insert(`INSERT INTO expenses (household_id, descricao, valor_cents, vencimento, competencia, categoria, status, pago_em, nota) VALUES (?,?,?,?,?,?,?,?,?)`,
-      hid(req), e.descricao, e.valor_cents, e.vencimento, e.competencia, e.categoria, e.status, e.pago_em, e.nota);
+    const id = await db.insert(`INSERT INTO expenses (household_id, descricao, valor_cents, vencimento, competencia, categoria, status, pago_em, nota, titular) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      hid(req), e.descricao, e.valor_cents, e.vencimento, e.competencia, e.categoria, e.status, e.pago_em, e.nota, e.titular);
     res.status(201).json(expOut(await getExp(id, hid(req))));
   });
   r.put('/despesas/:id', async (req, res) => {
@@ -94,8 +94,8 @@ export default function financeRoutes(ctx) {
     if (!cur) throw new HttpError(404, 'Despesa não encontrada');
     const e = expBody({ competencia: cur.competencia, ...req.body });
     const comp = req.body.competencia || (req.body.vencimento !== cur.vencimento ? e.vencimento.slice(0, 7) : cur.competencia);
-    await db.run(`UPDATE expenses SET descricao=?, valor_cents=?, vencimento=?, competencia=?, categoria=?, status=?, pago_em=?, nota=? WHERE id=?`,
-      e.descricao, e.valor_cents, e.vencimento, comp, e.categoria, e.status, e.pago_em, e.nota, id);
+    await db.run(`UPDATE expenses SET descricao=?, valor_cents=?, vencimento=?, competencia=?, categoria=?, status=?, pago_em=?, nota=?, titular=? WHERE id=?`,
+      e.descricao, e.valor_cents, e.vencimento, comp, e.categoria, e.status, e.pago_em, e.nota, e.titular, id);
     res.json(expOut(await getExp(id, hid(req))));
   });
   r.delete('/despesas/:id', async (req, res) => {
@@ -118,7 +118,7 @@ export default function financeRoutes(ctx) {
   });
 
   // ---- Receitas ----
-  const incBody = (b) => ({ descricao: str(b.descricao, { required: true, name: 'descrição', max: 160 }), valor_cents: money(b.valor), data: date(b.data), nota: str(b.nota, { max: 500 }) });
+  const incBody = (b) => ({ descricao: str(b.descricao, { required: true, name: 'descrição', max: 160 }), valor_cents: money(b.valor), data: date(b.data), nota: str(b.nota, { max: 500 }), titular: titularOf(b.titular) });
   const getInc = (id, h) => db.get('SELECT * FROM incomes WHERE id = ? AND household_id = ?', id, h);
   r.get('/receitas', async (req, res) => {
     const where = ['household_id = ?'], args = [hid(req)];
@@ -127,12 +127,12 @@ export default function financeRoutes(ctx) {
   });
   r.post('/receitas', async (req, res) => {
     const i = incBody(req.body);
-    const id = await db.insert('INSERT INTO incomes (household_id, descricao, valor_cents, data, nota) VALUES (?,?,?,?,?)', hid(req), i.descricao, i.valor_cents, i.data, i.nota);
+    const id = await db.insert('INSERT INTO incomes (household_id, descricao, valor_cents, data, nota, titular) VALUES (?,?,?,?,?,?)', hid(req), i.descricao, i.valor_cents, i.data, i.nota, i.titular);
     res.status(201).json(incOut(await getInc(id, hid(req))));
   });
   r.put('/receitas/:id', async (req, res) => {
     const id = idParam(req), i = incBody(req.body);
-    if (!(await db.run('UPDATE incomes SET descricao=?, valor_cents=?, data=?, nota=? WHERE id=? AND household_id=?', i.descricao, i.valor_cents, i.data, i.nota, id, hid(req))).changes) throw new HttpError(404, 'Receita não encontrada');
+    if (!(await db.run('UPDATE incomes SET descricao=?, valor_cents=?, data=?, nota=?, titular=? WHERE id=? AND household_id=?', i.descricao, i.valor_cents, i.data, i.nota, i.titular, id, hid(req))).changes) throw new HttpError(404, 'Receita não encontrada');
     res.json(incOut(await getInc(id, hid(req))));
   });
   r.delete('/receitas/:id', async (req, res) => {

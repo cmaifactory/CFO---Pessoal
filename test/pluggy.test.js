@@ -382,3 +382,27 @@ test('Boletos: prévia, importação em massa no mês escolhido e sem duplicar',
   assert.equal((await C.post('/api/boletos/importar', { mes, itens: [{ descricao: 'X', valor: 10, vencimento: '2027-04-01' }] })).status, 400);
   assert.equal((await C.post('/api/boletos/previa', { mes: 'abc', texto })).status, 400);
 });
+
+test('Visão anual por titular: conta do banco e lançamento manual', async () => {
+  const X = await startApp(fake);
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Ana', email: 'ana3@x.com', senha: SENHA });
+    const hid = (await X.db.get('SELECT id FROM households LIMIT 1')).id;
+    const cn = await X.db.insert('INSERT INTO pluggy_connections (household_id, label, client_id_enc, client_secret_enc) VALUES (?, ?, ?, ?)', hid, 'c', 'x', 'x');
+    const it = await X.db.insert('INSERT INTO pluggy_items (household_id, connection_id, item_id, connector_name) VALUES (?, ?, ?, ?)', hid, cn, 'it1', 'MeuPluggy');
+    const ac = await X.db.insert('INSERT INTO bank_accounts (household_id, item_row_id, pluggy_id, name, type, subtype, number) VALUES (?,?,?,?,?,?,?)', hid, it, 'a1', 'Nu Jess', 'BANK', 'CHECKING_ACCOUNT', '9-9');
+    const tx = await X.db.insert('INSERT INTO bank_transactions (household_id, account_id, pluggy_id, data, descricao, valor_cents, tipo, classe) VALUES (?,?,?,?,?,?,?,?)', hid, ac, 't1', '2027-05-03', 'IFOOD', 4000, 'DEBIT', 'despesa');
+    await X.db.run(`INSERT INTO expenses (household_id, descricao, valor_cents, vencimento, competencia, categoria, status, origem, bank_tx_id) VALUES (?,?,?,?,?,?,?,?,?)`, hid, 'IFOOD', 4000, '2027-05-03', '2027-05', 'Outros', 'Pago', 'banco', tx);
+    await CX.post('/api/despesas', { descricao: 'Aluguel', valor: 2000, vencimento: '2027-05-05', titular: 'Gustavo' });
+    await CX.post('/api/receitas', { descricao: 'Salário J', valor: 3000, data: '2027-05-10', titular: 'Jessica' });
+    assert.equal((await CX.post('/api/despesas', { descricao: 'X', valor: 1, vencimento: '2027-05-05', titular: 'Fulano' })).status, 400);
+    let a = (await CX.get('/api/anual?ano=2027')).body;
+    assert.equal(a.totais.Gustavo.despesas, 2000); assert.equal(a.totais.Jessica.receitas, 3000);
+    assert.equal(a.totais['Sem titular'].despesas, 40); assert.ok(a.contasSemTitular.includes('Nu Jess 9-9'));
+    assert.equal((await CX.put(`/api/bancos/contas/${ac}/titular`, { titular: 'Jessica' })).status, 200);
+    a = (await CX.get('/api/anual?ano=2027')).body;
+    assert.equal(a.totais.Jessica.despesas, 40); assert.equal(a.totais.Jessica.saldo, 2960);
+    assert.equal(a.meses[4].Jessica.despesas, 40); assert.equal(a.meses[0].Jessica.despesas, 0);
+  } finally { await X.close(); }
+});

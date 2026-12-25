@@ -100,7 +100,7 @@ export async function gerarInsights(db, hid, mes) {
 export default function insightsRoutes(ctx) {
   const r = Router();
   const { db } = ctx;
-  for (const p of ['/modalidades', '/insights', '/investimentos', '/mercado', '/cartoes']) r.use(p, requireAuth);
+  for (const p of ['/modalidades', '/insights', '/investimentos', '/mercado', '/cartoes', '/anual']) r.use(p, requireAuth);
   const hid = (req) => req.user.household_id;
   const mesParam = (v) => { const m = v || today().slice(0, 7); if (!isMonth(m)) throw bad('mês inválido (use AAAA-MM)'); return m; };
 
@@ -152,6 +152,32 @@ export default function insightsRoutes(ctx) {
     const id = Number(req.params.id); if (!Number.isInteger(id)) throw bad('id inválido');
     if (!(await db.run('DELETE FROM cofrinho_saldos WHERE id = ? AND household_id = ?', id, hid(req))).changes) throw new HttpError(404, 'Registro não encontrado');
     res.json({ ok: true });
+  });
+
+  // ---- Visão anual por titular (Gustavo / Jessica) ----
+  r.get('/anual', async (req, res) => {
+    const h = hid(req), ano = String(req.query.ano || today().slice(0, 4));
+    if (!/^\d{4}$/.test(ano)) throw bad('ano inválido');
+    const rules = await carregarRegrasModalidade(db, h);
+    const desp = await db.all(`SELECT e.descricao, e.valor_cents, e.competencia, e.categoria, e.modalidade, COALESCE(e.titular, a1.titular, a2.titular) titular
+      FROM expenses e LEFT JOIN bank_transactions t ON t.id = e.bank_tx_id LEFT JOIN bank_accounts a1 ON a1.id = t.account_id
+      LEFT JOIN bank_bills b ON 'bill:' || b.pluggy_id = e.external_key LEFT JOIN bank_accounts a2 ON a2.id = b.account_id
+      WHERE e.household_id = ? AND substr(e.competencia,1,4) = ?`, h, ano);
+    const rec = await db.all(`SELECT i.descricao, i.valor_cents, substr(i.data,1,7) competencia, i.modalidade, COALESCE(i.titular, a.titular) titular
+      FROM incomes i LEFT JOIN bank_transactions t ON t.id = i.bank_tx_id LEFT JOIN bank_accounts a ON a.id = t.account_id
+      WHERE i.household_id = ? AND substr(i.data,1,4) = ?`, h, ano);
+    const chaves = ['Gustavo', 'Jessica', 'Compartilhada', 'Sem titular'];
+    const novo = () => Object.fromEntries(chaves.map((c) => [c, { receitas: 0, despesas: 0 }]));
+    const meses = Array.from({ length: 12 }, (_, i) => ({ mes: `${ano}-${String(i + 1).padStart(2, '0')}`, ...{ por: novo() } }));
+    const totais = novo(), mods = Object.fromEntries(chaves.map((c) => [c, new Map()])), pend = { despesas: 0, receitas: 0 };
+    const chave = (t) => (chaves.includes(t) ? t : 'Sem titular');
+    for (const e of desp) { const k = chave(e.titular), m = meses[Number(e.competencia.slice(5)) - 1]; m.por[k].despesas += Number(e.valor_cents); totais[k].despesas += Number(e.valor_cents); const id = modalidadeDe(e, 'despesa', rules); mods[k].set(id, (mods[k].get(id) || 0) + Number(e.valor_cents)); if (k === 'Sem titular') pend.despesas++; }
+    for (const i of rec) { const k = chave(i.titular), m = meses[Number(i.competencia.slice(5)) - 1]; m.por[k].receitas += Number(i.valor_cents); totais[k].receitas += Number(i.valor_cents); if (k === 'Sem titular') pend.receitas++; }
+    const conv = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { receitas: fromCents(v.receitas), despesas: fromCents(v.despesas), saldo: fromCents(v.receitas - v.despesas) }]));
+    const sem = await db.all(`SELECT id, name, number FROM bank_accounts WHERE household_id = ? AND titular IS NULL ORDER BY name`, h);
+    res.json({ ano, totais: conv(totais), meses: meses.map((m) => ({ mes: m.mes, ...conv(m.por) })),
+      modalidades: Object.fromEntries(chaves.map((k) => { const tot = [...mods[k].values()].reduce((s, x) => s + x, 0); return [k, [...mods[k]].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id, c]) => { const m = modOf(id); return { id, nome: m.nome, icone: m.icone, cor: m.cor, total: fromCents(c), pct: pct(c, tot) }; })]; })),
+      lancamentosSemTitular: pend, contasSemTitular: sem.map((a) => `${String(a.name || '').trim()} ${a.number || ''}`.trim()) });
   });
 
   // ---- Cartões de crédito ----

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { requireAuth, audit } from './auth.js';
-import { bad, HttpError, str, fromCents, descKey, today, addDays, normKey } from '../util.js';
+import { bad, HttpError, str, fromCents, descKey, today, addDays, normKey, titularOf } from '../util.js';
 import { encrypt } from '../crypto.js';
 import { createPluggyClient } from '../pluggy.js';
 import { learnRule, reprocessTx, unlinkTx, loadPeople, matchesPerson, mapCategory, PESSOA_CAT, loadRules, findRule } from '../sync.js';
@@ -39,6 +39,13 @@ export default function bankRoutes(ctx) {
 
   // Pessoas ignoradas: entradas/saídas cuja descrição contém o nome não contam como receita nem despesa.
   r.get('/pessoas', async (req, res) => res.json(await db.all('SELECT id, nome FROM pessoas_ignoradas WHERE household_id = ? ORDER BY nome', hid(req))));
+  // Define de quem é a conta/cartão (Gustavo, Jessica ou Compartilhada) para a visão anual.
+  r.put('/contas/:id/titular', async (req, res) => {
+    const id = Number(req.params.id); if (!Number.isInteger(id)) throw bad('id inválido');
+    const t = titularOf(req.body.titular);
+    if (!(await db.run('UPDATE bank_accounts SET titular = ? WHERE id = ? AND household_id = ?', t, id, hid(req))).changes) throw new HttpError(404, 'Conta não encontrada');
+    res.json({ ok: true });
+  });
   r.post('/pessoas', async (req, res) => {
     const nome = str(req.body.nome, { required: true, name: 'nome', max: 80 });
     const chave = normKey(nome).trim();
@@ -105,7 +112,7 @@ export default function bankRoutes(ctx) {
       itens: itens.filter((i) => i.connection_id === c.id).map((i) => ({ id: i.id, itemId: i.item_id, nome: i.label, banco: i.connector_name, status: i.status, ultimaSync: i.last_sync_at, erro: i.last_error,
         consentimentoExpiraEm: i.consent_expires_at, sincronizando: !!(i.sync_started_at && i.sync_started_at > stale) })),
     }));
-    const contas = contasRaw.map((a) => ({ id: a.id, nome: a.name, tipo: a.type, subtipo: a.subtype, final: a.number, saldo: fromCents(a.balance_cents), banco: a.connector_name || a.item_label, item: String(a.item_id || '').slice(0, 8), atualizadoEm: a.updated_at }));
+    const contas = contasRaw.map((a) => ({ id: a.id, nome: a.name, tipo: a.type, subtipo: a.subtype, final: a.number, saldo: fromCents(a.balance_cents), banco: a.connector_name || a.item_label, item: String(a.item_id || '').slice(0, 8), atualizadoEm: a.updated_at, titular: a.titular }));
     const produtos = produtosRaw.map((p) => ({ tipo: p.kind, nome: p.name, saldo: fromCents(p.balance_cents) }));
     const limite = addDays(today(), 30);
     const alertas = [];
