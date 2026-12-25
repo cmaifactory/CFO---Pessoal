@@ -118,7 +118,7 @@ function formModal({ title, fields, values = {}, submit = 'Salvar', onSave }) {
 // ---------- modalidades (ícones) ----------
 const modById = (id) => (S.mods || []).find((m) => m.id === id) || { id, nome: id, icone: '📦', cor: '#adb5bd' };
 const chip = (id, attrs = '') => { const m = modById(id); return `<span class="mchip" style="--c:${esc(m.cor)}" title="${esc(m.nome)}" ${attrs}><i aria-hidden="true">${m.icone}</i><span>${esc(m.nome)}</span></span>`; };
-async function loadMods() { if (!S.mods) S.mods = await api('GET', '/modalidades'); }
+async function loadMods() { S.mods = await api('GET', '/modalidades'); }
 async function loadModMap() { await loadMods(); S.modMap = await api('GET', `/modalidades/mapa?mes=${S.mes}`); }
 const pickMod = (tipo, id) => formModal({ title: 'Modalidade deste lançamento', submit: 'Salvar e aprender', fields: [{ name: 'modalidade', label: 'Modalidade (vale para todos os lançamentos com a mesma descrição)', type: 'select', options: S.mods.filter((m) => m.tipo === tipo).map((m) => m.id), labels: Object.fromEntries(S.mods.map((m) => [m.id, `${m.icone} ${m.nome}`])), default: S.modMap[tipo === 'receita' ? 'receitas' : 'despesas'][id] }],
   onSave: async (d) => { const r = await api('POST', '/modalidades/definir', { id, tipo, modalidade: d.modalidade }); toast(`${r.atualizados} lançamento(s) atualizado(s)`); loadView(); } });
