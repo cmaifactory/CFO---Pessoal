@@ -129,7 +129,7 @@ export default function insightsRoutes(ctx) {
     if (!cur) throw new HttpError(404, 'Modalidade não encontrada');
     const nome = str(req.body.nome, { required: true, name: 'nome', max: 40 }), icone = str(req.body.icone, { max: 8 }) || cur.icone;
     await db.run('DELETE FROM modalidades_cfg WHERE household_id = ? AND id = ?', hid(req), cur.id);
-    await db.run('INSERT INTO modalidades_cfg (household_id, id, nome, icone, cor, tipo, custom) VALUES (?,?,?,?,?,?,?)', hid(req), cur.id, nome, icone, corOk(req.body.cor || cur.cor), cur.tipo, cur.custom ? 1 : 0);
+    await db.run('INSERT INTO modalidades_cfg (household_id, id, nome, icone, cor, tipo, custom) VALUES (?,?,?,?,?,?,?)', hid(req), cur.id, nome, icone, corOk(req.body.cor || cur.cor), cur.custom && ['despesa', 'receita'].includes(req.body.tipo) ? req.body.tipo : cur.tipo, cur.custom ? 1 : 0);
     res.json({ ok: true });
   });
   // Criada por você: exclui (lançamentos e regras voltam à classificação automática). Padrão do sistema: só restaura o original.
