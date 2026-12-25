@@ -165,6 +165,10 @@ CREATE TABLE IF NOT EXISTS cofrinho_saldos (
   conta TEXT NOT NULL, saldo_cents BIGINT NOT NULL, data TEXT NOT NULL, UNIQUE (household_id, conta)
 );
 ALTER TABLE cofrinho_saldos ADD COLUMN IF NOT EXISTS pct_cdi INTEGER;
+CREATE TABLE IF NOT EXISTS titular_nomes (
+  id BIGSERIAL PRIMARY KEY, household_id BIGINT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  titular TEXT NOT NULL, nomes TEXT NOT NULL, UNIQUE (household_id, titular)
+);
 CREATE TABLE IF NOT EXISTS product_history (
   id BIGSERIAL PRIMARY KEY, household_id BIGINT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
   product_id BIGINT NOT NULL REFERENCES bank_products(id) ON DELETE CASCADE, data TEXT NOT NULL, balance_cents BIGINT NOT NULL,

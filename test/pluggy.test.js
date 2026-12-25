@@ -440,3 +440,22 @@ test('Receitas sem titular: agrupadas por descrição e atribuídas em massa', a
     assert.ok(!a.semTitular.some((x) => x.descricao === 'Salário Gustavo'));
   } finally { await X.close(); }
 });
+
+test('Receitas por titular: o que um recebe do outro não conta', async () => {
+  const X = await startApp(fake);
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Gus', email: 'gus@x.com', senha: SENHA });
+    await CX.post('/api/receitas', { descricao: 'Pix recebido Empresa X', valor: 5000, data: '2027-06-05', titular: 'Gustavo' });
+    await CX.post('/api/receitas', { descricao: 'Pix recebido Maria Jessica Souza', valor: 1000, data: '2027-06-06', titular: 'Gustavo' });
+    await CX.post('/api/receitas', { descricao: 'Pix recebido LUIZ GUSTAVO DA CUNHA', valor: 700, data: '2027-06-07', titular: 'Jessica' });
+    await CX.post('/api/receitas', { descricao: 'Salário Cliente Y', valor: 3000, data: '2027-06-08', titular: 'Jessica' });
+    let a = (await CX.get('/api/anual?ano=2027')).body;
+    assert.equal(a.totais.Gustavo.receitas, 6000); assert.equal(a.totais.Jessica.receitas, 3700); // sem nomes cadastrados, tudo conta
+    assert.equal((await CX.put('/api/anual/nomes', { Gustavo: 'Luiz Gustavo da Cunha', Jessica: 'Maria Jessica Souza' })).status, 200);
+    a = (await CX.get('/api/anual?ano=2027')).body;
+    assert.equal(a.totais.Gustavo.receitas, 5000); assert.equal(a.entreVoces.Gustavo.total, 1000); assert.equal(a.entreVoces.Gustavo.n, 1);
+    assert.equal(a.totais.Jessica.receitas, 3000); assert.equal(a.entreVoces.Jessica.total, 700);
+    assert.equal(a.nomes.Jessica, 'Maria Jessica Souza');
+  } finally { await X.close(); }
+});

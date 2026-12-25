@@ -1,7 +1,7 @@
 // Modalidades, insights financeiros, investimentos e dados de mercado.
 import { Router } from 'express';
 import { requireAuth } from './auth.js';
-import { bad, HttpError, str, fromCents, today, addMonths, isMonth, descKey, titularOf } from '../util.js';
+import { bad, HttpError, str, fromCents, today, addMonths, isMonth, descKey, titularOf, normKey, TITULARES } from '../util.js';
 import { MODALIDADES, MOD_POR_ID, publicMods, classificarModalidade, carregarRegrasModalidade, aprenderModalidade } from '../modalidades.js';
 import { getTaxas, getNoticias, comparativo } from '../mercado.js';
 import { recorrencias } from './bank.js';
@@ -162,6 +162,15 @@ export default function insightsRoutes(ctx) {
     for (const x of rows) { const k = descKey(x.descricao); const y = g.get(k) || { chave: k, descricao: x.descricao, n: 0, total: 0, origem: x.origem }; y.n++; y.total += Number(x.valor_cents); g.set(k, y); }
     return [...g.values()].sort((a, b) => b.total - a.total).slice(0, 40).map((y) => ({ ...y, total: fromCents(y.total) }));
   };
+  // Nomes (separados por vírgula) com que cada um aparece nas transferências, para não contar o que um recebe do outro.
+  r.put('/anual/nomes', async (req, res) => {
+    for (const t of ['Gustavo', 'Jessica']) {
+      const v = str(req.body[t], { max: 200, name: `nomes de ${t}` }) || '';
+      await db.run('DELETE FROM titular_nomes WHERE household_id = ? AND titular = ?', hid(req), t);
+      if (v.trim()) await db.run('INSERT INTO titular_nomes (household_id, titular, nomes) VALUES (?,?,?)', hid(req), t, v.trim());
+    }
+    res.json({ ok: true });
+  });
   // Atribui um titular a todas as receitas sem titular que tenham a mesma descrição.
   r.post('/anual/receitas-titular', async (req, res) => {
     const chave = str(req.body.chave, { required: true, name: 'descrição', max: 100 }), t = titularOf(req.body.titular);
@@ -189,11 +198,22 @@ export default function insightsRoutes(ctx) {
     const totais = novo(), mods = Object.fromEntries(chaves.map((c) => [c, new Map()])), pend = { despesas: 0, receitas: 0 };
     const chave = (t) => (chaves.includes(t) ? t : 'Sem titular');
     for (const e of desp) { const k = chave(e.titular), m = meses[Number(e.competencia.slice(5)) - 1]; m.por[k].despesas += Number(e.valor_cents); totais[k].despesas += Number(e.valor_cents); const id = modalidadeDe(e, 'despesa', rules); mods[k].set(id, (mods[k].get(id) || 0) + Number(e.valor_cents)); if (k === 'Sem titular') pend.despesas++; }
-    for (const i of rec) { const k = chave(i.titular), m = meses[Number(i.competencia.slice(5)) - 1]; m.por[k].receitas += Number(i.valor_cents); totais[k].receitas += Number(i.valor_cents); if (k === 'Sem titular') pend.receitas++; }
+    // Regra: receita de cada um = o que entrou nas contas dele vindo de OUTRAS pessoas. O que veio do outro titular não conta.
+    const nomesRows = await db.all('SELECT titular, nomes FROM titular_nomes WHERE household_id = ?', h);
+    const nomes = Object.fromEntries(nomesRows.map((x) => [x.titular, x.nomes]));
+    const aliases = (t) => String(nomes[t] || '').split(',').map((s) => normKey(s)).filter((s) => s.trim().length >= 5);
+    const outro = { Gustavo: 'Jessica', Jessica: 'Gustavo' };
+    const entreVoces = { Gustavo: { n: 0, total: 0 }, Jessica: { n: 0, total: 0 } };
+    for (const i of rec) {
+      const k = chave(i.titular);
+      if (outro[k]) { const d = normKey(i.descricao); if (aliases(outro[k]).some((a) => d.includes(a))) { entreVoces[k].n++; entreVoces[k].total += Number(i.valor_cents); continue; } }
+      const m = meses[Number(i.competencia.slice(5)) - 1]; m.por[k].receitas += Number(i.valor_cents); totais[k].receitas += Number(i.valor_cents); if (k === 'Sem titular') pend.receitas++;
+    }
     const conv = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { receitas: fromCents(v.receitas), despesas: fromCents(v.despesas), saldo: fromCents(v.receitas - v.despesas) }]));
     const sem = await db.all(`SELECT id, name, number FROM bank_accounts WHERE household_id = ? AND titular IS NULL ORDER BY name`, h);
     res.json({ ano, totais: conv(totais), meses: meses.map((m) => ({ mes: m.mes, ...conv(m.por) })),
       modalidades: Object.fromEntries(chaves.map((k) => { const tot = [...mods[k].values()].reduce((s, x) => s + x, 0); return [k, [...mods[k]].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id, c]) => { const m = modOf(id); return { id, nome: m.nome, icone: m.icone, cor: m.cor, total: fromCents(c), pct: pct(c, tot) }; })]; })),
+      nomes: { Gustavo: nomes.Gustavo || '', Jessica: nomes.Jessica || '' }, entreVoces: { Gustavo: { n: entreVoces.Gustavo.n, total: fromCents(entreVoces.Gustavo.total) }, Jessica: { n: entreVoces.Jessica.n, total: fromCents(entreVoces.Jessica.total) } },
       semTitular: await receitasSemTitular(h), lancamentosSemTitular: pend, contasSemTitular: sem.map((a) => `${String(a.name || '').trim()} ${a.number || ''}`.trim()) });
   });
 

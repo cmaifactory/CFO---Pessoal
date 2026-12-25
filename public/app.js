@@ -210,6 +210,11 @@ async function anual(v) {
     <div class="card tablewrap" style="margin-top:14px"><h3>Receitas mês a mês</h3><table><thead><tr><th>Mês</th>${pessoas.map((k) => `<th class="r" style="color:${cor[k]}">${esc(k)}</th>`).join('')}<th class="r">Casal</th></tr></thead><tbody>
       ${d.meses.map((m) => { const r = pessoas.reduce((s, k) => s + m[k].receitas, 0); return `<tr><td>${mlabel(m.mes)}</td>${pessoas.map((k) => `<td class="r num ${m[k].receitas ? 'ok' : 'muted'}">${m[k].receitas ? brl(m[k].receitas) : '—'}</td>`).join('')}<td class="r num ok"><b>${r ? brl(r) : '—'}</b></td></tr>`; }).join('')}
       <tr><td><b>Ano</b></td>${pessoas.map((k) => `<td class="r num ok"><b>${brl(d.totais[k].receitas)}</b></td>`).join('')}<td class="r num ok"><b>${brl(total)}</b></td></tr></tbody></table></div>
+    <div class="card" style="margin-top:14px"><h3>Regra: o que um recebe do outro não conta</h3>
+      <p class="small muted">A receita de cada um é só o que entrou nas contas dele vindo de <b>outras pessoas</b>. Informe como o nome de cada um aparece nas transferências (pode separar variações por vírgula) para o app descartar o que um recebeu do outro.</p>
+      <form class="row" id="fnomes" style="gap:10px;flex-wrap:wrap;align-items:end"><label style="flex:1;min-width:220px">Nome do Gustavo no banco<input name="Gustavo" value="${esc(d.nomes.Gustavo)}" placeholder="Nome completo, como aparece no Pix"></label>
+        <label style="flex:1;min-width:220px">Nome da Jessica no banco<input name="Jessica" value="${esc(d.nomes.Jessica)}" placeholder="Nome completo, como aparece no Pix"></label><button class="btn primary">Salvar</button></form>
+      <p class="small" style="margin:10px 0 0">Desconsiderado por vir do outro: <b>Gustavo</b> ${brl(d.entreVoces.Gustavo.total)} (${d.entreVoces.Gustavo.n} lanç.) · <b>Jessica</b> ${brl(d.entreVoces.Jessica.total)} (${d.entreVoces.Jessica.n} lanç.)</p></div>
     ${d.semTitular.length ? `<div class="card tablewrap" style="margin-top:14px"><h3>Receitas ainda sem titular <span class="small muted">(agrupadas pela descrição)</span></h3><table><thead><tr><th>Descrição</th><th>Origem</th><th class="r">Qtd.</th><th class="r">Total</th><th>De quem é?</th></tr></thead><tbody>
       ${d.semTitular.map((x) => `<tr><td>${esc(x.descricao)}</td><td class="small muted">${esc(x.origem)}</td><td class="r num">${x.n}</td><td class="r num ok">${brl(x.total)}</td><td><select data-rec-titular="${esc(x.chave)}" aria-label="Titular">${TITULAR_OPTS.map((t) => `<option value="${t}">${t || '— escolher —'}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
       <p class="small muted">Escolher o titular vale para todas as receitas com essa mesma descrição (de qualquer ano) que ainda estão sem dono. Receitas que vêm de contas bancárias seguem o titular da conta.</p></div>` : ''}
@@ -616,6 +621,12 @@ document.addEventListener('click', (e) => {
   if (el && A[el.dataset.act]) guard(A[el.dataset.act])(el);
 });
 // Mudança de classe/categoria de uma transação bancária: reclassifica e aprende.
+document.addEventListener('submit', guard(async (e) => {
+  if (e.target.id !== 'fnomes') return;
+  e.preventDefault();
+  const f = e.target.elements;
+  await api('PUT', '/anual/nomes', { Gustavo: f.Gustavo.value, Jessica: f.Jessica.value }); toast('Nomes salvos'); loadView();
+}));
 document.addEventListener('change', guard(async (e) => {
   const rt = e.target.closest('select[data-rec-titular]');
   if (rt) { if (!rt.value) return; const r = await api('POST', '/anual/receitas-titular', { chave: rt.dataset.recTitular, titular: rt.value }); toast(`${r.atualizadas} receita(s) atribuída(s) a ${rt.value}`); loadView(); return; }
