@@ -119,7 +119,7 @@ function formModal({ title, fields, values = {}, submit = 'Salvar', onSave }) {
 const modById = (id) => (S.mods || []).find((m) => m.id === id) || { id, nome: id, icone: '📦', cor: '#adb5bd' };
 const chip = (id, attrs = '') => { const m = modById(id); return `<span class="mchip" style="--c:${esc(m.cor)}" title="${esc(m.nome)}" ${attrs}><i aria-hidden="true">${m.icone}</i><span>${esc(m.nome)}</span></span>`; };
 async function loadMods() { S.mods = await api('GET', '/modalidades'); }
-async function loadModMap() { await loadMods(); S.modMap = await api('GET', `/modalidades/mapa?mes=${S.mes}`); }
+async function loadModMap() { await loadMods(); S.modMap = await api('GET', `/modalidades/mapa?${periodoQS()}`); }
 const pickMod = (tipo, id) => formModal({ title: 'Modalidade deste lançamento', submit: 'Salvar e aprender', fields: [{ name: 'modalidade', label: 'Modalidade (vale para todos os lançamentos com a mesma descrição)', type: 'select', options: S.mods.filter((m) => m.tipo === tipo).map((m) => m.id), labels: Object.fromEntries(S.mods.map((m) => [m.id, `${m.icone} ${m.nome}`])), default: S.modMap[tipo === 'receita' ? 'receitas' : 'despesas'][id] }],
   onSave: async (d) => { const r = await api('POST', '/modalidades/definir', { id, tipo, modalidade: d.modalidade }); toast(`${r.atualizados} lançamento(s) atualizado(s)`); loadView(); } });
 
@@ -162,7 +162,7 @@ function monthBar(title, extra = '', dias = false) {
 // ---------- Visão geral ----------
 async function visao(v) {
   await loadMods();
-  const [r, b, md, ins] = await Promise.all([api('GET', `/resumo?mes=${S.mes}`), api('GET', '/bancos'), api('GET', `/modalidades/resumo?mes=${S.mes}`), api('GET', `/insights?mes=${S.mes}`).catch(() => ({ itens: [] }))]);
+  const [r, b, md, ins] = await Promise.all([api('GET', `/resumo?${periodoQS()}`), api('GET', '/bancos'), api('GET', `/modalidades/resumo?${periodoQS()}`), api('GET', `/insights?${periodoQS()}`).catch(() => ({ itens: [] }))]);
   S.revisar = b.revisar;
   const aberto = r.porStatus.filter((s) => s.status !== 'Pago').reduce((s, x) => s + x.total, 0);
   const max = Math.max(1, ...r.serie.map((s) => Math.max(s.despesas, s.receitas)));
@@ -175,13 +175,13 @@ async function visao(v) {
   const tot = r.porCategoria.reduce((s, c) => s + c.total, 0) || 1;
   const lista = (arr, vazio) => arr.length ? `<div class="scroll"><table><tbody>${arr.map((e) => `<tr><td>${esc(e.descricao)}<div class="small muted">${fdate(e.vencimento)}</div></td><td class="r num">${brl(e.valor)}</td>
     <td class="act"><button class="btn sm" data-act="pagar" data-id="${e.id}">Dar baixa</button></td></tr>`).join('')}</tbody></table></div>` : `<div class="empty">${vazio}</div>`;
-  v.innerHTML = `${monthBar('Visão geral')}
+  v.innerHTML = `${monthBar('Visão geral', '', true)}${diasBar()}
     ${b.alertas.map((a) => `<div class="alert ${a.tipo === 'erro' ? 'bad' : ''}" style="margin-bottom:10px">${esc(a.mensagem)}</div>`).join('')}
     <div class="grid g4">
       <div class="card kpi"><div class="label">Receitas</div><div class="value num ok">${brl(r.receitas)}</div></div>
-      <div class="card kpi"><div class="label">Despesas</div><div class="value num">${brl(r.despesas)}</div><div class="small muted">mês anterior ${brl(r.anterior.despesas)}</div></div>
-      <div class="card kpi"><div class="label">Saldo do mês</div><div class="value num ${r.saldo < 0 ? 'bad' : 'ok'}">${brl(r.saldo)}</div></div>
-      <div class="card kpi"><div class="label">A pagar no mês</div><div class="value num ${aberto ? 'warn' : ''}">${brl(aberto)}</div>${r.saldoEmConta != null ? `<div class="small muted">em conta ${brl(r.saldoEmConta)}</div>` : '<div class="small muted">conecte seus bancos</div>'}</div>
+      <div class="card kpi"><div class="label">Despesas</div><div class="value num">${brl(r.despesas)}</div><div class="small muted">${r.dias ? 'período anterior' : 'mês anterior'} ${brl(r.anterior.despesas)}</div></div>
+      <div class="card kpi"><div class="label">Saldo ${r.dias ? 'do período' : 'do mês'}</div><div class="value num ${r.saldo < 0 ? 'bad' : 'ok'}">${brl(r.saldo)}</div></div>
+      <div class="card kpi"><div class="label">A pagar ${r.dias ? 'no período' : 'no mês'}</div><div class="value num ${aberto ? 'warn' : ''}">${brl(aberto)}</div>${r.saldoEmConta != null ? `<div class="small muted">em conta ${brl(r.saldoEmConta)}</div>` : '<div class="small muted">conecte seus bancos</div>'}</div>
     </div>
     <div class="grid g3" style="margin-top:14px">
       <div class="card"><h3>Últimos 12 meses <span class="small muted">(<span class="ok">■</span> receitas · <span style="color:var(--brand)">■</span> despesas)</span></h3>${chart}</div>
@@ -205,6 +205,7 @@ async function visao(v) {
       <div class="card"><h3 class="${r.vencidas.length ? 'bad' : ''}">Contas vencidas (${r.vencidas.length})</h3>${lista(r.vencidas, 'Nenhuma conta vencida 🎉')}</div>
       <div class="card"><h3>Próximas a vencer (15 dias)</h3>${lista(r.proximas, 'Nada vencendo nos próximos dias')}</div>
     </div>`;
+  bindDias();
 }
 
 // ---------- Visão anual por titular (por enquanto, só receitas) ----------
@@ -463,9 +464,9 @@ async function ajTit(b) {
 
 async function insights(v) {
   await loadMods();
-  const [i, md] = await Promise.all([api('GET', `/insights?mes=${S.mes}`), api('GET', `/modalidades/resumo?mes=${S.mes}`)]);
+  const [i, md] = await Promise.all([api('GET', `/insights?${periodoQS()}`), api('GET', `/modalidades/resumo?${periodoQS()}`)]);
   const grupos = [['alerta', '🚨 Atenção'], ['dica', '💡 Onde economizar'], ['ok', '✅ Indo bem']];
-  v.innerHTML = `${monthBar('Insights', '<button class="btn primary" data-act="nav" data-v="consultor">Pedir análise ao Consultor IA</button>')}
+  v.innerHTML = `${monthBar('Insights', '<button class="btn primary" data-act="nav" data-v="consultor">Pedir análise ao Consultor IA</button>', true)}${diasBar()}
     <div class="grid g4"><div class="card kpi"><div class="label">Receitas</div><div class="value num ok">${brl(i.totalReceitas)}</div></div>
       <div class="card kpi"><div class="label">Despesas</div><div class="value num">${brl(i.totalDespesas)}</div></div>
       <div class="card kpi"><div class="label">Sobra do mês</div><div class="value num ${i.totalReceitas - i.totalDespesas < 0 ? 'bad' : 'ok'}">${brl(i.totalReceitas - i.totalDespesas)}</div></div>
@@ -476,6 +477,7 @@ async function insights(v) {
         <div class="bar"><span style="width:${m.pct}%;background:${esc(m.cor)}"></span></div></div></div>`).join('') || '<div class="empty">Sem despesas</div>'}
         ${md.receitas.length ? `<h3 style="margin-top:16px">Entradas por modalidade</h3>${md.receitas.map((m) => `<div class="mrow"><span class="mico" style="--c:${esc(m.cor)}" aria-hidden="true">${m.icone}</span><div class="mbody"><div class="row sp"><b>${esc(m.nome)}</b><span class="num ok">${brl(m.total)}</span></div></div></div>`).join('')}` : ''}</div>
     </div>`;
+  bindDias();
 }
 
 const TITULAR_OPTS = ['', 'Gustavo', 'Jessica', 'Compartilhada'];

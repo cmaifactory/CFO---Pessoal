@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { requireAuth, audit } from './auth.js';
-import { bad, HttpError, str, money, date, fromCents, today, addDays, addMonths, isMonth, isDate, titularOf } from '../util.js';
+import { bad, HttpError, str, money, date, fromCents, today, addDays, addMonths, isMonth, isDate, titularOf, periodo, sqlDesp, sqlRec } from '../util.js';
 import { planoDividas } from '../debtplan.js';
 import { importDespesas } from '../migrate.js';
 
@@ -14,32 +14,35 @@ const expOut = (e) => ({
 const incOut = (i) => ({ id: i.id, descricao: i.descricao, valor: fromCents(i.valor_cents), data: i.data, nota: i.nota, origem: i.origem, conciliada: !!i.bank_tx_id, titular: i.titular });
 const debtOut = (d) => ({ id: d.id, credor: d.credor, origem: d.origem, face: fromCents(d.face_cents), negociacao: fromCents(d.negociacao_cents), vencimento: d.vencimento, nota: d.nota, quitada: !!d.quitada, quitadaEm: d.quitada_em });
 
-export async function resumoMes(db, hid, mes) {
+export async function resumoMes(db, hid, arg) {
+  const P = typeof arg === 'string' ? periodo({ mes: arg }) : arg;
   const t = today();
-  const sumDesp = async (m) => (await db.get(`SELECT COALESCE(SUM(valor_cents),0) c FROM expenses WHERE household_id=? AND competencia=?`, hid, m)).c;
-  const sumRec = async (m) => (await db.get(`SELECT COALESCE(SUM(valor_cents),0) c FROM incomes WHERE household_id=? AND substr(data,1,7)=?`, hid, m)).c;
-  const serieMeses = Array.from({ length: 12 }, (_, i) => addMonths(mes, i - 11));
-  const ant = addMonths(mes, -1);
-  const [receitas_cents, despesas_cents, por_categoria, por_status, dspRows, recRows, vencidas, proximas, maiores, bancos] = await Promise.all([
-    sumRec(mes), sumDesp(mes),
-    db.all(`SELECT categoria, SUM(valor_cents) cents, COUNT(*) n FROM expenses WHERE household_id=? AND competencia=? GROUP BY categoria ORDER BY cents DESC`, hid, mes),
+  const [dSql, dArgs] = sqlDesp(P), [rSql, rArgs] = sqlRec(P), [daSql, daArgs] = sqlDesp(P, true), [raSql, raArgs] = sqlRec(P, true);
+  const sumDesp = async (sql, args) => (await db.get(`SELECT COALESCE(SUM(valor_cents),0) c FROM expenses WHERE household_id=? AND ${sql}`, hid, ...args)).c;
+  const sumRec = async (sql, args) => (await db.get(`SELECT COALESCE(SUM(valor_cents),0) c FROM incomes WHERE household_id=? AND ${sql}`, hid, ...args)).c;
+  const fim = P.mes;
+  const serieMeses = Array.from({ length: 12 }, (_, i) => addMonths(fim, i - 11));
+  const [receitas_cents, despesas_cents, por_categoria, por_status, dspRows, recRows, vencidas, proximas, maiores, bancos, antD, antR] = await Promise.all([
+    sumRec(rSql, rArgs), sumDesp(dSql, dArgs),
+    db.all(`SELECT categoria, SUM(valor_cents) cents, COUNT(*) n FROM expenses WHERE household_id=? AND ${dSql} GROUP BY categoria ORDER BY cents DESC`, hid, ...dArgs),
     db.all(`SELECT (CASE WHEN status='Em aberto' AND vencimento < ? THEN 'Vencido' ELSE status END) AS status, SUM(valor_cents) cents, COUNT(*) n
-      FROM expenses WHERE household_id=? AND competencia=? GROUP BY 1 ORDER BY 1`, t, hid, mes),
-    db.all(`SELECT competencia m, SUM(valor_cents) c FROM expenses WHERE household_id=? AND competencia BETWEEN ? AND ? GROUP BY 1`, hid, serieMeses[0], mes),
-    db.all(`SELECT substr(data,1,7) m, SUM(valor_cents) c FROM incomes WHERE household_id=? AND substr(data,1,7) BETWEEN ? AND ? GROUP BY 1`, hid, serieMeses[0], mes),
+      FROM expenses WHERE household_id=? AND ${dSql} GROUP BY 1 ORDER BY 1`, t, hid, ...dArgs),
+    db.all(`SELECT competencia m, SUM(valor_cents) c FROM expenses WHERE household_id=? AND competencia BETWEEN ? AND ? GROUP BY 1`, hid, serieMeses[0], fim),
+    db.all(`SELECT substr(data,1,7) m, SUM(valor_cents) c FROM incomes WHERE household_id=? AND substr(data,1,7) BETWEEN ? AND ? GROUP BY 1`, hid, serieMeses[0], fim),
     db.all(`SELECT * FROM expenses WHERE household_id=? AND status='Em aberto' AND vencimento < ? ORDER BY vencimento LIMIT 50`, hid, t),
     db.all(`SELECT * FROM expenses WHERE household_id=? AND status='Em aberto' AND vencimento BETWEEN ? AND ? ORDER BY vencimento LIMIT 50`, hid, t, addDays(t, 15)),
-    db.all(`SELECT * FROM expenses WHERE household_id=? AND competencia=? ORDER BY valor_cents DESC LIMIT 5`, hid, mes),
+    db.all(`SELECT * FROM expenses WHERE household_id=? AND ${dSql} ORDER BY valor_cents DESC LIMIT 5`, hid, ...dArgs),
     db.get(`SELECT SUM(balance_cents) c, COUNT(*) n FROM bank_accounts WHERE household_id=? AND type='BANK'`, hid),
+    sumDesp(daSql, daArgs), sumRec(raSql, raArgs),
   ]);
   const dsp = Object.fromEntries(dspRows.map((r) => [r.m, r.c])), rec = Object.fromEntries(recRows.map((r) => [r.m, r.c]));
   const serie = serieMeses.map((m) => ({ mes: m, despesas_cents: dsp[m] || 0, receitas_cents: rec[m] || 0 }));
-  const anterior = { mes: ant, despesas_cents: dsp[ant] ?? (await sumDesp(ant)), receitas_cents: rec[ant] ?? (await sumRec(ant)) };
-  return { mes, receitas_cents, despesas_cents, por_categoria, por_status, serie, vencidas, proximas, maiores, anterior, saldo_bancos_cents: bancos.n ? bancos.c : null };
+  const anterior = { mes: P.dias ? `${P.antDe} a ${P.antAte}` : P.ant, despesas_cents: antD, receitas_cents: antR };
+  return { mes: P.dias ? `${P.de} a ${P.ate}` : P.mes, dias: !!P.dias, de: P.de || null, ate: P.ate || null, receitas_cents, despesas_cents, por_categoria, por_status, serie, vencidas, proximas, maiores, anterior, saldo_bancos_cents: bancos.n ? bancos.c : null };
 }
 
 export const resumoOut = (r) => ({
-  mes: r.mes, receitas: fromCents(r.receitas_cents), despesas: fromCents(r.despesas_cents), saldo: fromCents(r.receitas_cents - r.despesas_cents),
+  mes: r.mes, dias: r.dias, de: r.de, ate: r.ate, receitas: fromCents(r.receitas_cents), despesas: fromCents(r.despesas_cents), saldo: fromCents(r.receitas_cents - r.despesas_cents),
   porCategoria: r.por_categoria.map((c) => ({ categoria: c.categoria, total: fromCents(c.cents), quantidade: c.n })),
   porStatus: r.por_status.map((s) => ({ status: s.status, total: fromCents(s.cents), quantidade: s.n })),
   serie: r.serie.map((s) => ({ mes: s.mes, despesas: fromCents(s.despesas_cents), receitas: fromCents(s.receitas_cents) })),
@@ -59,7 +62,7 @@ export default function financeRoutes(ctx) {
   const getExp = (id, h) => db.get('SELECT * FROM expenses WHERE id = ? AND household_id = ?', id, h);
 
   r.get('/categorias', (_q, res) => res.json(CATEGORIAS));
-  r.get('/resumo', async (req, res) => res.json(resumoOut(await resumoMes(db, hid(req), mesParam(req.query.mes)))));
+  r.get('/resumo', async (req, res) => res.json(resumoOut(await resumoMes(db, hid(req), periodo(req.query)))));
 
   // ---- Despesas ----
   const expBody = (b) => {

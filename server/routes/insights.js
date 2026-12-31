@@ -1,10 +1,11 @@
 // Modalidades, insights financeiros, investimentos e dados de mercado.
 import { Router } from 'express';
 import { requireAuth } from './auth.js';
-import { bad, HttpError, str, fromCents, today, addMonths, isMonth, descKey, titularOf, normKey, TITULARES } from '../util.js';
+import { bad, HttpError, str, fromCents, today, addMonths, isMonth, descKey, titularOf, normKey, TITULARES, periodo } from '../util.js';
 import { MODALIDADES, MOD_POR_ID, publicMods, modsDoLar, classificarModalidade, carregarRegrasModalidade, aprenderModalidade } from '../modalidades.js';
 import { getTaxas, getNoticias, comparativo } from '../mercado.js';
 import { recorrencias } from './bank.js';
+import { sqlDesp, sqlRec } from '../util.js';
 import { titularPeloNome, learnRule } from '../sync.js';
 
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
@@ -14,20 +15,24 @@ const objMods = (map) => Object.fromEntries(map);
 export const modalidadeDe = (row, tipo, rules) => (row.modalidade ? row.modalidade : classificarModalidade({ descricao: row.descricao, tipo, categoria: row.categoria }, rules));
 
 /** Totais por modalidade no mês (e no anterior), para despesas e receitas. */
-export async function resumoModalidades(db, hid, mes) {
+export async function resumoModalidades(db, hid, arg) {
+  const P = typeof arg === 'string' ? periodo({ mes: arg }) : arg;
+  const mes = P.dias ? `${P.de} a ${P.ate}` : P.mes;
   const rules = await carregarRegrasModalidade(db, hid);
   const mapa = objMods(await modsDoLar(db, hid));
-  const ant = addMonths(mes, -1);
-  const [desp, rec] = await Promise.all([
-    db.all('SELECT id, descricao, valor_cents, categoria, modalidade, competencia FROM expenses WHERE household_id = ? AND competencia IN (?, ?)', hid, mes, ant),
-    db.all('SELECT id, descricao, valor_cents, modalidade, substr(data,1,7) competencia FROM incomes WHERE household_id = ? AND substr(data,1,7) IN (?, ?)', hid, mes, ant),
+  const [desp, rec] = await Promise.all(P.dias ? [
+    db.all('SELECT id, descricao, valor_cents, categoria, modalidade, (CASE WHEN vencimento >= ? THEN 1 ELSE 0 END) atual FROM expenses WHERE household_id = ? AND vencimento BETWEEN ? AND ?', P.de, hid, P.antDe, P.ate),
+    db.all('SELECT id, descricao, valor_cents, modalidade, (CASE WHEN data >= ? THEN 1 ELSE 0 END) atual FROM incomes WHERE household_id = ? AND data BETWEEN ? AND ?', P.de, hid, P.antDe, P.ate),
+  ] : [
+    db.all('SELECT id, descricao, valor_cents, categoria, modalidade, (CASE WHEN competencia = ? THEN 1 ELSE 0 END) atual FROM expenses WHERE household_id = ? AND competencia IN (?, ?)', P.mes, hid, P.mes, P.ant),
+    db.all("SELECT id, descricao, valor_cents, modalidade, (CASE WHEN substr(data,1,7) = ? THEN 1 ELSE 0 END) atual FROM incomes WHERE household_id = ? AND substr(data,1,7) IN (?, ?)", P.mes, hid, P.mes, P.ant),
   ]);
   const agg = (rows, tipo) => {
     const g = new Map();
     for (const r of rows) {
       const id = modalidadeDe(r, tipo, rules);
       const x = g.get(id) || { id, atual: 0, anterior: 0, n: 0 };
-      if (r.competencia === mes) { x.atual += r.valor_cents; x.n++; } else x.anterior += r.valor_cents;
+      if (Number(r.atual)) { x.atual += r.valor_cents; x.n++; } else x.anterior += r.valor_cents;
       g.set(id, x);
     }
     const total = [...g.values()].reduce((s, x) => s + x.atual, 0);
@@ -42,9 +47,11 @@ export async function resumoModalidades(db, hid, mes) {
 
 const brl = (v) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-export async function gerarInsights(db, hid, mes) {
+export async function gerarInsights(db, hid, arg) {
+  const P = typeof arg === 'string' ? periodo({ mes: arg }) : arg;
+  const mes = P.mes;
   const rules = await carregarRegrasModalidade(db, hid);
-  const res = await resumoModalidades(db, hid, mes);
+  const res = await resumoModalidades(db, hid, P);
   const out = [];
   const add = (tipo, icone, titulo, texto, extra = {}) => out.push({ tipo, icone, titulo, texto, ...extra });
   const { totalDespesas: desp, totalReceitas: rec } = res;
@@ -62,7 +69,8 @@ export async function gerarInsights(db, hid, mes) {
   for (const m of res.despesas) if (m.variacaoPct != null && m.variacaoPct <= -25 && m.anterior - m.total >= 100) add('ok', '📉', `${m.nome} caiu ${Math.abs(m.variacaoPct)}%`, `Boa: ${brl(m.anterior - m.total)} a menos que no mês anterior.`);
 
   // 3) Delivery / alimentação
-  const mesExp = await db.all('SELECT descricao, valor_cents, categoria, modalidade, vencimento, status, origem FROM expenses WHERE household_id = ? AND competencia = ?', hid, mes);
+  const [dSql, dArgs] = sqlDesp(P);
+  const mesExp = await db.all(`SELECT descricao, valor_cents, categoria, modalidade, vencimento, status, origem FROM expenses WHERE household_id = ? AND ${dSql}`, hid, ...dArgs);
   const delivery = mesExp.filter((e) => /\b(IFOOD|I FOOD|RAPPI|KEETA|99 ?FOOD|UBER ?EATS|DELIVERY)\b/.test(descKey(e.descricao)));
   if (delivery.length >= 3) { const t = delivery.reduce((s, e) => s + e.valor_cents, 0); add('dica', '🛵', `${delivery.length} pedidos de delivery`, `Somam ${brl(fromCents(t))} (média ${brl(fromCents(t / delivery.length))} por pedido). Substituir metade por refeições em casa economizaria cerca de ${brl(fromCents(t * 0.25))} por mês.`, { economia: fromCents(t * 0.25) }); }
   // 4) Pix pequenos
@@ -97,7 +105,7 @@ export async function gerarInsights(db, hid, mes) {
   const economia = out.reduce((s, i) => s + (i.economia || 0), 0);
   const ordem = { alerta: 0, dica: 1, ok: 2 };
   out.sort((a, b) => ordem[a.tipo] - ordem[b.tipo]);
-  return { mes, itens: out, economiaPotencial: Math.round(economia * 100) / 100, totalDespesas: desp, totalReceitas: rec };
+  return { mes: P.dias ? `${P.de} a ${P.ate}` : mes, dias: !!P.dias, itens: out, economiaPotencial: Math.round(economia * 100) / 100, totalDespesas: desp, totalReceitas: rec };
 }
 
 export default function insightsRoutes(ctx) {
@@ -108,11 +116,11 @@ export default function insightsRoutes(ctx) {
   const mesParam = (v) => { const m = v || today().slice(0, 7); if (!isMonth(m)) throw bad('mês inválido (use AAAA-MM)'); return m; };
 
   r.get('/modalidades', async (req, res) => res.json([...(await modsDoLar(db, hid(req))).values()]));
-  r.get('/modalidades/resumo', async (req, res) => res.json(await resumoModalidades(db, hid(req), mesParam(req.query.mes))));
+  r.get('/modalidades/resumo', async (req, res) => res.json(await resumoModalidades(db, hid(req), periodo(req.query))));
   r.get('/modalidades/mapa', async (req, res) => { // modalidade de cada despesa/receita do mês (para as listas)
-    const mes = mesParam(req.query.mes), rules = await carregarRegrasModalidade(db, hid(req));
-    const d = await db.all('SELECT id, descricao, categoria, modalidade FROM expenses WHERE household_id = ? AND competencia = ?', hid(req), mes);
-    const i = await db.all(`SELECT id, descricao, modalidade FROM incomes WHERE household_id = ? AND substr(data,1,7) = ?`, hid(req), mes);
+    const P = periodo(req.query), rules = await carregarRegrasModalidade(db, hid(req)), [dSql, dArgs] = sqlDesp(P), [rSql, rArgs] = sqlRec(P);
+    const d = await db.all(`SELECT id, descricao, categoria, modalidade FROM expenses WHERE household_id = ? AND ${dSql}`, hid(req), ...dArgs);
+    const i = await db.all(`SELECT id, descricao, modalidade FROM incomes WHERE household_id = ? AND ${rSql}`, hid(req), ...rArgs);
     res.json({ despesas: Object.fromEntries(d.map((x) => [x.id, modalidadeDe(x, 'despesa', rules)])), receitas: Object.fromEntries(i.map((x) => [x.id, modalidadeDe(x, 'receita', rules)])) });
   });
   // ---- Ajustes: modalidades (criar/editar/excluir) e regras de classificação ----
@@ -235,7 +243,7 @@ export default function insightsRoutes(ctx) {
     res.json({ ok: true, atualizados: mesmos.length });
   });
 
-  r.get('/insights', async (req, res) => res.json(await gerarInsights(db, hid(req), mesParam(req.query.mes))));
+  r.get('/insights', async (req, res) => res.json(await gerarInsights(db, hid(req), periodo(req.query))));
 
   // ---- Investimentos (100% manual: só vale o que o usuário informa) ----
   r.get('/investimentos', async (req, res) => {

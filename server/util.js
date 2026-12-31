@@ -78,3 +78,19 @@ export function overlap(a, b) {
 }
 
 export const MONTHS_PT = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+
+/** Período de análise: um mês (padrão) ou um intervalo de dias (de/ate). Inclui o período anterior de mesmo tamanho. */
+export function periodo(q = {}, hoje = today()) {
+  if (q.de || q.ate) {
+    for (const [k, v] of [['data inicial', q.de], ['data final', q.ate]]) if (v && !isDate(String(v))) throw bad(`${k} inválida (use AAAA-MM-DD)`);
+    let ate = q.ate || hoje, de = q.de || ate.slice(0, 7) + '-01';
+    if (de > ate) [de, ate] = [ate, de];
+    const n = daysBetween(ate, de) + 1;
+    return { dias: true, de, ate, antDe: addDays(de, -n), antAte: addDays(de, -1), mes: ate.slice(0, 7), n };
+  }
+  const mes = q.mes || hoje.slice(0, 7);
+  if (!isMonth(mes)) throw bad('mês inválido (use AAAA-MM)');
+  return { dias: false, mes, ant: addMonths(mes, -1) };
+}
+export const sqlDesp = (P, ant = false) => (P.dias ? ['vencimento BETWEEN ? AND ?', ant ? [P.antDe, P.antAte] : [P.de, P.ate]] : ['competencia = ?', [ant ? P.ant : P.mes]]);
+export const sqlRec = (P, ant = false) => (P.dias ? ['data BETWEEN ? AND ?', ant ? [P.antDe, P.antAte] : [P.de, P.ate]] : ['substr(data,1,7) = ?', [ant ? P.ant : P.mes]]);

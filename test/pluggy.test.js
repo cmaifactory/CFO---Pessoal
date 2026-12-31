@@ -567,3 +567,23 @@ test('Filtro por dias em despesas e receitas', async () => {
     assert.equal((await CX.get('/api/despesas?mes=2027-05')).body.length, 3);
   } finally { await X.close(); }
 });
+
+test('Visão geral e Insights por intervalo de dias', async () => {
+  const X = await startApp(fake);
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Pe', email: 'pe@x.com', senha: SENHA });
+    for (const [d, v] of [['2027-05-02', 10], ['2027-05-10', 20], ['2027-05-20', 40], ['2027-05-25', 80]]) { await CX.post('/api/despesas', { descricao: 'D' + d, valor: v, vencimento: d, pago: true }); await CX.post('/api/receitas', { descricao: 'R' + d, valor: v * 2, data: d }); }
+    let r = (await CX.get('/api/resumo?de=2027-05-10&ate=2027-05-20')).body;
+    assert.equal(r.despesas, 60); assert.equal(r.receitas, 120); assert.equal(r.dias, true);
+    assert.equal(r.anterior.despesas, 10); // 10 dias antes: 2027-04-29 a 2027-05-09
+    r = (await CX.get('/api/resumo?mes=2027-05')).body; assert.equal(r.despesas, 150); assert.equal(r.dias, false);
+    const m = (await CX.get('/api/modalidades/resumo?de=2027-05-20&ate=2027-05-31')).body;
+    assert.equal(m.totalDespesas, 120);
+    const i = (await CX.get('/api/insights?de=2027-05-20&ate=2027-05-31')).body;
+    assert.equal(i.totalDespesas, 120); assert.equal(i.dias, true);
+    assert.equal((await CX.get('/api/resumo?de=nao')).status, 400);
+    const mp = (await CX.get('/api/modalidades/mapa?de=2027-05-20&ate=2027-05-31')).body;
+    assert.equal(Object.keys(mp.despesas).length, 2);
+  } finally { await X.close(); }
+});
