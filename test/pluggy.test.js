@@ -551,3 +551,19 @@ test('Ajustes: regras do banco (criar, editar, excluir)', async () => {
     assert.equal((await CX.get('/api/ajustes/regras-banco')).body.length, 0);
   } finally { await X.close(); }
 });
+
+test('Filtro por dias em despesas e receitas', async () => {
+  const X = await startApp(fake);
+  try {
+    const CX = new Client(X.base);
+    await CX.post('/api/auth/registro', { nome: 'Di', email: 'di@x.com', senha: SENHA });
+    for (const d of ['2027-05-02', '2027-05-10', '2027-05-20', '2027-06-01']) { await CX.post('/api/despesas', { descricao: 'D' + d, valor: 10, vencimento: d, pago: true }); await CX.post('/api/receitas', { descricao: 'R' + d, valor: 5, data: d }); }
+    assert.equal((await CX.get('/api/despesas?de=2027-05-09&ate=2027-05-20')).body.length, 2);
+    assert.equal((await CX.get('/api/despesas?de=2027-05-10')).body.length, 3);
+    assert.equal((await CX.get('/api/despesas?ate=2027-05-02')).body.length, 1);
+    assert.equal((await CX.get('/api/receitas?de=2027-05-09&ate=2027-06-01')).body.length, 3);
+    assert.equal((await CX.get('/api/receitas?de=2027-05-30&ate=2027-05-31')).body.length, 0);
+    assert.equal((await CX.get('/api/receitas?de=abc')).status, 400);
+    assert.equal((await CX.get('/api/despesas?mes=2027-05')).body.length, 3);
+  } finally { await X.close(); }
+});

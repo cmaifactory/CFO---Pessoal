@@ -53,6 +53,7 @@ export default function financeRoutes(ctx) {
   const { db } = ctx;
   r.use(requireAuth);
   const hid = (req) => req.user.household_id;
+  const dateParam = (v, nome) => { const d = String(v); if (!isDate(d)) throw bad(`${nome} inválida (use AAAA-MM-DD)`); return d; };
   const mesParam = (v) => { const m = v || today().slice(0, 7); if (!isMonth(m)) throw bad('mês inválido (use AAAA-MM)'); return m; };
   const idParam = (req) => { const id = Number(req.params.id); if (!Number.isInteger(id)) throw bad('id inválido'); return id; };
   const getExp = (id, h) => db.get('SELECT * FROM expenses WHERE id = ? AND household_id = ?', id, h);
@@ -73,7 +74,10 @@ export default function financeRoutes(ctx) {
   };
   r.get('/despesas', async (req, res) => {
     const where = ['household_id = ?'], args = [hid(req)];
-    if (req.query.mes) { where.push('competencia = ?'); args.push(mesParam(req.query.mes)); }
+    if (req.query.de || req.query.ate) { // período por dia (sobre o vencimento) em vez de mês
+      if (req.query.de) { where.push('vencimento >= ?'); args.push(dateParam(req.query.de, 'data inicial')); }
+      if (req.query.ate) { where.push('vencimento <= ?'); args.push(dateParam(req.query.ate, 'data final')); }
+    } else if (req.query.mes) { where.push('competencia = ?'); args.push(mesParam(req.query.mes)); }
     if (req.query.q) { where.push('descricao ILIKE ?'); args.push(`%${String(req.query.q).slice(0, 60)}%`); }
     if (req.query.categoria) { where.push('categoria = ?'); args.push(String(req.query.categoria)); }
     const t = today();
@@ -122,7 +126,10 @@ export default function financeRoutes(ctx) {
   const getInc = (id, h) => db.get('SELECT * FROM incomes WHERE id = ? AND household_id = ?', id, h);
   r.get('/receitas', async (req, res) => {
     const where = ['household_id = ?'], args = [hid(req)];
-    if (req.query.mes) { where.push('substr(data,1,7) = ?'); args.push(mesParam(req.query.mes)); }
+    if (req.query.de || req.query.ate) {
+      if (req.query.de) { where.push('data >= ?'); args.push(dateParam(req.query.de, 'data inicial')); }
+      if (req.query.ate) { where.push('data <= ?'); args.push(dateParam(req.query.ate, 'data final')); }
+    } else if (req.query.mes) { where.push('substr(data,1,7) = ?'); args.push(mesParam(req.query.mes)); }
     res.json((await db.all(`SELECT * FROM incomes WHERE ${where.join(' AND ')} ORDER BY data DESC, id DESC LIMIT 1000`, ...args)).map(incOut));
   });
   r.post('/receitas', async (req, res) => {

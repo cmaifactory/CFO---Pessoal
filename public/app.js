@@ -9,7 +9,7 @@ const mshort = (m) => MESES[Number(m.slice(5)) - 1].slice(0, 3);
 const shift = (m, n) => { const d = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5) - 1 + n, 1)); return d.toISOString().slice(0, 7); };
 const hoje = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
 
-const S = { mods: null, modMap: { despesas: {}, receitas: {} }, user: null, view: 'visao', mes: hoje().slice(0, 7), cats: [], filtros: { q: '', status: '', categoria: '' }, txFiltro: 'revisar' };
+const S = { mods: null, modMap: { despesas: {}, receitas: {} }, user: null, view: 'visao', mes: hoje().slice(0, 7), cats: [], de: '', ate: '', filtros: { q: '', status: '', categoria: '' }, txFiltro: 'revisar' };
 
 async function api(method, path, body) {
   const res = await fetch('/api' + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' });
@@ -142,7 +142,20 @@ const loadView = guard(async () => {
   await ({ visao, anual, pagar, despesas, receitas, dividas, bancos, cartoes, investimentos, insights, ajustes, consultor, conta }[S.view])(v);
 });
 
-function monthBar(title, extra = '') {
+const periodoAtivo = () => !!(S.de || S.ate);
+const periodoQS = () => (periodoAtivo() ? `${S.de ? `de=${S.de}` : ''}${S.de && S.ate ? '&' : ''}${S.ate ? `ate=${S.ate}` : ''}` : `mes=${S.mes}`);
+const periodoLabel = () => (periodoAtivo() ? `${S.de ? fdate(S.de) : 'início'} a ${S.ate ? fdate(S.ate) : 'hoje'}` : mlabel(S.mes));
+// Filtro por dias (Despesas e Receitas): data inicial/final + atalhos. Vazio = usa o mês.
+const diasBar = () => `<div class="row" style="gap:8px;flex-wrap:wrap;margin:0 0 12px;align-items:center"><span class="small muted">Filtrar por dias:</span>
+  <input type="date" id="pde" value="${S.de}" aria-label="De" style="width:auto"><span class="small muted">até</span><input type="date" id="pate" value="${S.ate}" aria-label="Até" style="width:auto">
+  <button class="btn sm" data-act="per" data-d="hoje">Hoje</button><button class="btn sm" data-act="per" data-d="7">7 dias</button><button class="btn sm" data-act="per" data-d="30">30 dias</button><button class="btn sm" data-act="per" data-d="mes">Este mês</button>
+  ${periodoAtivo() ? '<button class="btn sm danger" data-act="per" data-d="limpar">Voltar ao mês</button>' : ''}</div>`;
+function bindDias() {
+  $('#pde').onchange = (e) => { S.de = e.target.value; loadView(); };
+  $('#pate').onchange = (e) => { S.ate = e.target.value; loadView(); };
+}
+function monthBar(title, extra = '', dias = false) {
+  if (dias && periodoAtivo()) return `<div class="top"><h1>${esc(title)}</h1>${extra}<div class="monthpick"><b>${periodoLabel()}</b></div></div>`;
   return `<div class="top"><h1>${esc(title)}</h1>${extra}<div class="monthpick"><button class="btn sm" data-act="mes" data-n="-1" aria-label="Mês anterior">‹</button><b>${mlabel(S.mes)}</b><button class="btn sm" data-act="mes" data-n="1" aria-label="Próximo mês">›</button></div></div>`;
 }
 
@@ -476,11 +489,11 @@ const expFields = () => [
 async function despesas(v) {
   S.cats = S.cats.length ? S.cats : await api('GET', '/categorias');
   const f = S.filtros;
-  const qs = new URLSearchParams({ mes: S.mes, ...(f.q && { q: f.q }), ...(f.status && { status: f.status }), ...(f.categoria && { categoria: f.categoria }) });
+  const qs = new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(periodoQS())), ...(f.q && { q: f.q }), ...(f.status && { status: f.status }), ...(f.categoria && { categoria: f.categoria }) });
   const list = await api('GET', `/despesas?${qs}`);
   await loadModMap();
   const total = list.reduce((s, e) => s + e.valor, 0);
-  v.innerHTML = `${monthBar('Despesas', '<button class="btn primary" data-act="nova-desp">+ Nova despesa</button>')}
+  v.innerHTML = `${monthBar('Despesas', '<button class="btn primary" data-act="nova-desp">+ Nova despesa</button>', true)}${diasBar()}
     <div class="row filters" style="margin-bottom:12px"><input type="search" id="fq" placeholder="Buscar…" value="${esc(f.q)}" aria-label="Buscar">
       <select id="fs" aria-label="Status"><option value="">Todos os status</option>${['Em aberto', 'Vencido', 'Pago'].map((s) => `<option ${f.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
       <select id="fc" aria-label="Categoria"><option value="">Todas as categorias</option>${S.cats.map((c) => `<option ${f.categoria === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
@@ -492,6 +505,7 @@ async function despesas(v) {
         <button class="btn sm" data-act="edit-desp" data-id="${e.id}">Editar</button> <button class="btn sm danger" data-act="del-desp" data-id="${e.id}" aria-label="Excluir">✕</button></td></tr>`).join('')}
     </tbody></table>` : '<div class="empty">Nenhuma despesa neste filtro.</div>'}</div>`;
   S._list = Object.fromEntries(list.map((e) => [e.id, e]));
+  bindDias();
   $('#fq').onchange = (e) => { S.filtros.q = e.target.value; loadView(); };
   $('#fs').onchange = (e) => { S.filtros.status = e.target.value; loadView(); };
   $('#fc').onchange = (e) => { S.filtros.categoria = e.target.value; loadView(); };
@@ -503,15 +517,16 @@ const salvarDesp = (id) => async (d) => {
 
 // ---------- Receitas ----------
 async function receitas(v) {
-  const list = await api('GET', `/receitas?mes=${S.mes}`);
+  const list = await api('GET', `/receitas?${periodoQS()}`);
   await loadModMap();
   const total = list.reduce((s, e) => s + e.valor, 0);
-  v.innerHTML = `${monthBar('Receitas', '<button class="btn primary" data-act="nova-rec">+ Nova receita</button>')}
-    <p class="muted small">Transferências entre as contas do casal não entram aqui (são movimentação interna). Total do mês: <b class="num">${brl(total)}</b></p>
+  v.innerHTML = `${monthBar('Receitas', '<button class="btn primary" data-act="nova-rec">+ Nova receita</button>', true)}${diasBar()}
+    <p class="muted small">Transferências entre as contas do casal não entram aqui (são movimentação interna). Total ${periodoAtivo() ? 'do período' : 'do mês'}: <b class="num">${brl(total)}</b></p>
     <div class="card tablewrap">${list.length ? `<table><thead><tr><th>Data</th><th>Descrição</th><th class="r">Valor</th><th></th></tr></thead><tbody>${list.map((e) => `<tr><td class="num">${fdate(e.data)}</td>
       <td>${chip(S.modMap.receitas[e.id], `data-act="mod" data-tipo="receita" data-id="${e.id}" role="button" tabindex="0"`)} ${esc(e.descricao)}${e.origem === 'banco' ? ' <span class="badge ok">banco</span>' : ''}${e.conciliada && e.origem !== 'banco' ? ' <span class="badge ok">✓ banco</span>' : ''}</td><td class="r num ok">${brl(e.valor)}</td>
       <td class="act"><button class="btn sm" data-act="edit-rec" data-id="${e.id}">Editar</button> <button class="btn sm danger" data-act="del-rec" data-id="${e.id}" aria-label="Excluir">✕</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nenhuma receita neste mês.</div>'}</div>`;
   S._list = Object.fromEntries(list.map((e) => [e.id, e]));
+  bindDias();
 }
 const recFields = [{ name: 'descricao', label: 'Descrição', required: true }, { name: 'valor', label: 'Valor (R$)', type: 'number', step: '0.01', min: 0, required: true }, { name: 'data', label: 'Data', type: 'date', required: true }, { name: 'titular', label: 'De quem é? (vazio = pela conta do banco)', type: 'select', options: TITULAR_OPTS, labels: TITULAR_LABELS }, { name: 'nota', label: 'Nota', type: 'textarea' }];
 
@@ -666,6 +681,14 @@ const A = {
   'noticia-filtro': (el) => { S.noticiaFiltro = el.dataset.f; renderNoticias(); },
   nav: (el) => { S.view = el.dataset.v; render(); },
   logout: async () => { await api('POST', '/auth/logout'); S.user = null; render(); },
+  per: (el) => {
+    const d = el.dataset.d, iso = (dt) => dt.toISOString().slice(0, 10), now = new Date(hoje() + 'T12:00:00');
+    if (d === 'limpar') { S.de = ''; S.ate = ''; }
+    else if (d === 'hoje') { S.de = S.ate = hoje(); }
+    else if (d === 'mes') { S.de = `${S.mes}-01`; S.ate = iso(new Date(Number(S.mes.slice(0, 4)), Number(S.mes.slice(5)), 0, 12)); }
+    else { const f = new Date(now); f.setDate(f.getDate() - (Number(d) - 1)); S.de = iso(f); S.ate = hoje(); }
+    loadView();
+  },
   mes: (el) => { S.mes = shift(S.mes, Number(el.dataset.n)); loadView(); },
   'nova-desp': () => formModal({ title: 'Nova despesa', fields: expFields(), values: { vencimento: hoje(), categoria: 'Custo Variável' }, onSave: salvarDesp(null) }),
   'edit-desp': (el) => { const e = S._list[el.dataset.id]; formModal({ title: 'Editar despesa', fields: expFields(), values: { ...e, pago: e.status === 'Pago' }, onSave: salvarDesp(e.id) }); },
